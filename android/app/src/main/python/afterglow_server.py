@@ -28,6 +28,7 @@ MAX_UPLOAD = 250 * 1024 * 1024
 MAX_SAVE = 1024 * 1024 * 1024
 _server = None
 _cache = {}
+_recommendations = {}
 _lock = threading.RLock()
 _quickjs_path = None
 _resolving = {}
@@ -75,6 +76,26 @@ def song(entry):
             "artist": entry.get("channel") or entry.get("uploader") or "Unknown artist",
             "duration": entry.get("duration") or 0,
             "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"}
+
+
+def recommend_tracks(seed, artist, title, excluded_id=None):
+    """Use only yt-dlp flat search metadata; never request the audio."""
+    tracks, seen = [], {seed, excluded_id}
+    for query in (f"{artist} songs like {title}", f"{artist} similar songs"):
+        with yt_dlp.YoutubeDL(ydl_options(quiet=True, no_warnings=True, extract_flat=True,
+                                         skip_download=True)) as ydl:
+            entries = (ydl.extract_info(f"ytsearch14:{query}", download=False) or {}).get("entries") or []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            vid = entry.get("id")
+            if not isinstance(vid, str) or not VIDEO.fullmatch(vid) or vid in seen:
+                continue
+            seen.add(vid)
+            tracks.append(song(entry))
+            if len(tracks) == 8:
+                return tracks
+    return tracks
 
 
 def _resolve_source(vid):
@@ -234,11 +255,12 @@ def library(music):
         if path.is_symlink() or not path.is_file() or path.suffix.lower() not in AUDIO_EXT:
             continue
         relative = path.relative_to(music)
-        vid = re.search(r" - yt-([\w-]{11})$", path.stem)
+        vid = re.search(r" - yt-([A-Za-z0-9_-]{11})$", path.stem)
         found.append({
             "id": "local-" + hashlib.sha256(str(relative).lower().encode()).hexdigest()[:24],
             "file": path, "name": path.name,
-            "title": re.sub(r" - yt-[\w-]{11}$", "", path.stem).replace("_", " "),
+            "title": (path.stem[:vid.start()] if vid else path.stem).replace("_", " "),
+            "youtubeId": vid.group(1) if vid else None,
             "artist": relative.parent.name if relative.parent != Path(".") else "Your library",
             "duration": 0, "thumbnail": "",
             "modifiedAt": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
@@ -347,6 +369,34 @@ class Handler(BaseHTTPRequestHandler):
                     entries = ydl.extract_info(f"ytsearch18:{text}", download=False).get("entries", [])
                 self.json_response(200, {"tracks": [song(e) for e in entries if e and VIDEO.fullmatch(e.get("id", ""))]})
                 prefetch_first(entries)
+            elif path == "/api/recommendations":
+                seed = query.get("seed", [""])[0]
+                if not (VIDEO.fullmatch(seed) or LOCAL.fullmatch(seed)):
+                    return self.error(400, "Invalid track ID.")
+                artist = query.get("artist", [""])[0].strip()[:120]
+                title = query.get("title", [""])[0].strip()[:120]
+                local = (next((t for t in library(self.music) if t["id"] == seed), None)
+                         if LOCAL.fullmatch(seed) else None)
+                if LOCAL.fullmatch(seed) and local is None:
+                    return self.error(404, "Seed track not found.")
+                if not artist or not title:
+                    track = local if local is not None else song(video_info(seed))
+                    artist = artist or track["artist"]
+                    title = title or track["title"]
+                if not artist or not title:
+                    return self.error(400, "Artist and title are required.")
+                key = (seed, artist.lower(), title.lower())
+                with _lock:
+                    cached = _recommendations.get(key)
+                    if cached and time.monotonic() - cached[0] < 600:
+                        return self.json_response(200, {"tracks": cached[1]})
+                original = re.search(r" - yt-([\w-]{11})\.[^.]+$", local["name"]) if local else None
+                tracks = recommend_tracks(seed, artist, title, original.group(1) if original else None)
+                with _lock:
+                    _recommendations[key] = (time.monotonic(), tracks)
+                    if len(_recommendations) > 100:
+                        _recommendations.pop(next(iter(_recommendations)))
+                self.json_response(200, {"tracks": tracks})
             elif path.startswith("/api/track/"):
                 vid = path.removeprefix("/api/track/")
                 if not VIDEO.fullmatch(vid):
@@ -527,13 +577,13 @@ class Handler(BaseHTTPRequestHandler):
                         return self.error(409, "This track is already downloading.")
                     set_progress(vid, "resolving")
                     saving_vid = vid
-                url, ext = source_for(vid)
                 with _lock:
-                    existing = next((t for t in library(self.music) if t["name"].endswith(f"-{vid}.{ext}")), None)
+                    existing = next((t for t in library(self.music) if t["youtubeId"] == vid), None)
                     if existing:
                         size = existing["file"].stat().st_size
                         set_progress(vid, "complete", size, size)
                         return self.json_response(200, {"track": public(existing)})
+                url, ext = source_for(vid)
                 dest = self.music / f"{name} - yt-{vid}.{ext}"
                 fd, tmp_name = tempfile.mkstemp(prefix=".upload-", dir=self.music)
                 temporary = Path(tmp_name)
@@ -568,6 +618,12 @@ class Handler(BaseHTTPRequestHandler):
                     self.json_response(200, {"track": public(next(t for t in library(self.music) if t["file"] == dest))})
                 finally:
                     temporary.unlink(missing_ok=True)
+            elif path.startswith("/api/prefetch/"):
+                vid = path.removeprefix("/api/prefetch/")
+                if not VIDEO.fullmatch(vid):
+                    return self.error(400, "Invalid video ID.")
+                prefetch_first([{"id": vid}])
+                self.json_response(202, {"ok": True})
             else:
                 self.error(404, "Unknown endpoint.")
         except PermissionError as exc:

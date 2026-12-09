@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, readdir, writeFile, rm } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { migrateLegacyAudio } from './index.js';
+import { migrateLegacyAudio, recommendTracks } from './index.js';
 
 async function serve(app) {
   const server = app.listen(0, '127.0.0.1');
@@ -210,5 +210,68 @@ test('artwork fetches only the fixed YouTube thumbnail URL and limits its size',
   } finally {
     globalThis.fetch = originalFetch;
     await server.close();
+  }
+});
+
+test('recommendations use contextual searches, exclude seed and duplicates, validate IDs, and cap at eight', async () => {
+  const seed = 'seedseed123';
+  const ids = Array.from({ length: 12 }, (_, n) => `track${String(n).padStart(6, '0')}`);
+  const queries = [];
+  const tracks = await recommendTracks(seed, 'Artist', 'Title', async query => {
+    queries.push(query);
+    return query.includes('like Title')
+      ? [{ id: seed }, { id: 'bad/url' }, null, ...ids.slice(0, 3).map(id => ({ id, title: id, channel: 'Artist', duration: 30 }))]
+      : [null, { id: ids[1] }, ...ids.slice(3).map(id => ({ id, title: id }))];
+  });
+  assert.deepEqual(queries, ['Artist songs like Title', 'Artist similar songs']);
+  assert.equal(tracks.length, 8);
+  assert.equal(new Set(tracks.map(track => track.id)).size, 8);
+  assert.ok(tracks.every(track => Object.keys(track).sort().join() === 'artist,duration,id,thumbnail,title'));
+  assert.equal(tracks[0].artist, 'Artist');
+  assert.deepEqual((await recommendTracks('local-0123456789abcdef01234567', 'Artist', 'Title',
+    async () => [{ id: seed }, { id: ids[0] }], seed)).map(track => track.id), [ids[0]]);
+});
+
+test('recommendation and prefetch endpoints reject invalid IDs before any yt-dlp work', async () => {
+  const instance = await serve((await import(`./index.js?instance=${Math.random()}`)).app);
+  try {
+    assert.equal((await fetch(`${instance.url}/api/recommendations?seed=https%3A%2F%2Fevil.example&artist=x&title=y`)).status, 400);
+    assert.equal((await fetch(`${instance.url}/api/recommendations?seed=local-0123456789abcdef01234567`)).status, 404);
+    assert.equal((await fetch(`${instance.url}/api/prefetch/not-valid`, { method: 'POST' })).status, 400);
+  } finally { await instance.close(); }
+});
+
+test('local tracks expose filename YouTube IDs and repeated saves reuse existing audio', async () => {
+  const temp = await mkdtemp(path.join(tmpdir(), 'afterglow-local-id-'));
+  const previous = process.env.AFTER_GLOW_AUDIO_DIR;
+  let instance;
+  try {
+    process.env.AFTER_GLOW_AUDIO_DIR = temp;
+    const id = 'dQw4w9WgXcQ';
+    const bytes = Buffer.from([0, 255, 12, 42]);
+    await mkdir(path.join(temp, 'Album'));
+    await writeFile(path.join(temp, 'Album', `Old title - yt-${id}.mp3`), bytes);
+    await writeFile(path.join(temp, 'Imported.mp3'), bytes);
+    await writeFile(path.join(temp, 'Near match - yt-short.mp3'), bytes);
+    instance = await serve((await import(`./index.js?instance=${Math.random()}`)).app);
+    const tracks = (await (await fetch(`${instance.url}/api/local`)).json()).tracks;
+    const saved = tracks.find(track => track.youtubeId === id);
+    assert.equal(saved.title, 'Old title');
+    assert.equal(saved.artist, 'Album');
+    assert.equal(tracks.find(track => track.title === 'Imported').youtubeId, null);
+    assert.equal(tracks.find(track => track.title === 'Near match - yt-short').youtubeId, null);
+    const response = await fetch(`${instance.url}/api/save/${id}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'A different title' })
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).track, saved);
+    assert.deepEqual(await readFile(path.join(temp, 'Album', `Old title - yt-${id}.mp3`)), bytes);
+    assert.deepEqual((await readdir(temp)).sort(), ['Album', 'Imported.mp3', 'Near match - yt-short.mp3']);
+  } finally {
+    if (instance) await instance.close();
+    if (previous === undefined) delete process.env.AFTER_GLOW_AUDIO_DIR;
+    else process.env.AFTER_GLOW_AUDIO_DIR = previous;
+    await rm(temp, { recursive: true, force: true });
   }
 });

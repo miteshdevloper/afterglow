@@ -33,6 +33,8 @@
 .visual-modes{position:absolute;bottom:18px;right:22px;padding:4px;background:#17151bd9;border:1px solid #ffffff25;border-radius:100px;display:flex;gap:2px;backdrop-filter:blur(15px)}.visual-modes button{display:flex;align-items:center;gap:5px;min-width:76px;justify-content:center;padding:8px 10px;border-radius:100px;background:transparent;color:#bbb2ba;font-size:10px;font-weight:800}.visual-modes button.active{background:var(--accent);color:var(--accent-ink)}.visual-modes button:hover:not(.active){background:#ffffff15;color:white}
 .player-open,.mobile-tabs,.mobile-now-playing{display:none}
 @media(max-width:700px){
+  .app-shell:not(.view-discover) .hero,.app-shell:not(.view-discover) .eyebrow{display:none}
+  .app-shell:not(.view-discover) .content-grid{padding-top:8px}
   :root{--mobile-tabs-height:calc(62px + env(safe-area-inset-bottom, 0px))}
   body.player-modal-open{overflow:hidden}
   .app-shell{padding-bottom:calc(146px + env(safe-area-inset-bottom, 0px))}
@@ -169,3 +171,70 @@
   .blob-reflection,.blob-core,.blob-sheen{filter:none}
 }
 @media(max-width:360px){.visual-modes button{min-width:56px}.visual-modes button svg{display:none}.fullscreen-reactive .visual-modes button svg{display:block}}
+
+/* DJ queue: tactile ordered controls remain available to keyboard and touch. */
+.track-reorder{display:flex;flex:none;flex-direction:column;justify-content:center;gap:2px}
+.track-reorder button{background:#332b35;border:1px solid #ffffff20;border-radius:5px;color:#edc4d3;width:30px;height:26px;display:grid;place-items:center;font-size:16px;font-weight:800;line-height:1;cursor:pointer}
+.track-reorder button:hover:not(:disabled),.track-reorder button:focus-visible{background:var(--accent);color:var(--accent-ink)}
+.track-reorder button:disabled{opacity:.28;cursor:default}
+@media(max-width:700px){.track-reorder{gap:3px}.track-reorder button{width:34px;height:28px}}
+
+/* Afterglow DJ: layered, readable controls instead of another settings wall. */
+.dj-playlist-controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:16px;margin:2px 0 18px;border:1px solid color-mix(in srgb,var(--accent) 40%,#41404a);border-radius:16px;background:linear-gradient(115deg,color-mix(in srgb,var(--accent-dark) 28%,#211b26),#231d29 72%);box-shadow:0 14px 35px #09060d38}
+.dj-playlist-controls .import-button{white-space:nowrap}
+.dj-playlist-controls label{display:flex;align-items:center;gap:8px;min-height:40px;padding:7px 12px;color:#f1dce5;background:#ffffff0d;border:1px solid #ffffff1a;border-radius:10px;font-size:12px;font-weight:700}
+.dj-playlist-controls label:last-child{gap:12px}.dj-playlist-controls input[type=checkbox],.dj-settings input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px;cursor:pointer}
+.dj-playlist-controls input[type=range]{width:105px;accent-color:var(--accent)}
+.dj-playlist-controls button:disabled{opacity:.45}
+.dj-settings{padding:12px;margin:12px 0 4px;border-radius:12px;background:color-mix(in srgb,var(--accent-dark) 22%,#19161f);border:1px solid #ffffff19}
+.dj-settings label{font-weight:750}.dj-duration{display:grid;gap:9px;margin-top:10px}.dj-duration span{display:flex;justify-content:space-between;color:#d1c5d0;font-size:11px}.dj-duration strong{color:var(--accent)}.dj-duration input{width:100%;accent-color:var(--accent)}
+.track-more-action,.playlist-reorder button{display:grid;place-items:center;flex:none;min-width:32px;min-height:32px;border:1px solid #ffffff1d;border-radius:8px;background:#392b38;color:var(--accent);font-size:15px;font-weight:800;cursor:pointer}
+.track-more-action:hover,.playlist-reorder button:hover:not(:disabled){background:var(--accent);color:var(--accent-ink)}
+.playlist-reorder{display:flex;gap:4px}.playlist-reorder button{min-width:27px;min-height:29px}.playlist-reorder button:disabled{opacity:.3;cursor:default}
+.cover-card .cover-actions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;align-items:center}
+.cover-card .cover-actions>button{width:100%;min-height:34px}
+.cover-card .playlist-reorder{grid-column:span 2;justify-content:center}
+.cover-card .playlist-reorder button{width:32px;min-height:33px}
+.offline-badge{color:#96d9bf;font-weight:800;font-size:.84em;letter-spacing:.06em;white-space:nowrap}
+.mobile-save-track:disabled,.download-btn:disabled{opacity:.72;cursor:default}
+.mobile-now-volume{display:flex;align-items:center;gap:9px;padding:4px 6px;color:#f2d9e4;font-size:12px;font-weight:750}
+.mobile-now-volume input{flex:1;min-width:0;accent-color:var(--accent)}
+.mobile-now-volume strong{width:35px;text-align:right;font-size:11px}
+.track-list .list-header,.track-list .track-row{grid-template-columns:minmax(0,1fr) 65px repeat(4,40px)}
+.track-list .track-row:has(.track-reorder){grid-template-columns:minmax(0,1fr) 65px 34px repeat(4,40px)}
+.track-action-backdrop{position:fixed;inset:0;z-index:90;display:grid;place-items:center;padding:16px;background:#06050be0}
+.track-action-sheet{width:min(100%,410px);display:grid;gap:8px;padding:21px;border:1px solid #796071;border-radius:20px;background:linear-gradient(145deg,#362535,#201b29);box-shadow:0 28px 75px #000c}
+.track-action-sheet h3{margin:0 0 8px;color:#fff;font:800 20px/1.3 Manrope,sans-serif;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.track-action-sheet button{min-height:45px;padding:11px 15px;border:1px solid #ffffff19;border-radius:10px;background:#ffffff0f;color:#f5e7ed;text-align:left;font:700 13px/1.2 Manrope,sans-serif;cursor:pointer}
+.track-action-sheet button:hover,.track-action-sheet button:focus-visible{background:var(--accent);color:var(--accent-ink)}
+.track-action-sheet button:last-child{text-align:center;color:#bcb2be;background:transparent}
+.recommendations-panel{margin:26px 0 12px;padding:20px;border:1px solid #655063;border-radius:18px;background:radial-gradient(circle at 96% 0%,color-mix(in srgb,var(--accent) 15%,transparent),transparent 48%),linear-gradient(155deg,#28202d,#1c1921);box-shadow:0 18px 46px #0004;min-width:0}
+.recommendations-panel h3{font:800 clamp(17px,2vw,23px)/1.3 Manrope,sans-serif;color:#fff;margin:0 0 15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.recommendations-panel>p{color:#c3b4c1;font-size:12px}.recommendations-list{display:grid;gap:8px}
+.recommendation-item{display:flex;align-items:center;gap:8px;min-width:0;padding:8px;border-radius:10px;background:#ffffff0b;border:1px solid #ffffff12}
+.recommendation-item>span{display:flex;align-items:center;gap:10px;flex:1;min-width:0;color:#f1e8f1;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.recommendation-item img{width:38px;height:38px;border-radius:6px;object-fit:cover;flex:none}
+.recommendation-item button{flex:none;min-height:34px;padding:7px 9px;border-radius:7px;border:1px solid #ffffff1d;background:#493442;color:#f9d9e4;font-size:10px;font-weight:750;cursor:pointer}
+.recommendation-item button:hover{background:var(--accent);color:var(--accent-ink)}
+@media(max-width:700px){
+  .track-list .list-header,.track-list .track-row{grid-template-columns:minmax(0,1fr) repeat(4,40px)}
+  .track-list .track-row:has(.track-reorder){grid-template-columns:minmax(0,1fr) 34px repeat(4,40px)}
+  .track-list .track-row .row-duration{display:none}
+  .track-list .track-row .row-action{width:40px;min-width:0}
+  .dj-playlist-controls{padding:12px;gap:8px}.dj-playlist-controls .import-button{width:100%;justify-content:center}
+  .dj-playlist-controls label{flex:1;white-space:nowrap;font-size:11px}
+  .dj-playlist-controls input[type=range]{width:min(25vw,112px)}
+  .track-action-backdrop{align-items:end;padding:0}
+  .track-action-sheet{width:100%;max-width:none;border-radius:23px 23px 0 0;padding:20px 18px calc(22px + env(safe-area-inset-bottom,0px))}
+  .track-action-sheet button{min-height:49px}
+  .recommendations-panel{margin-top:18px;padding:14px}
+  .recommendation-item{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+  .recommendation-item>span{grid-column:1/-1;max-width:100%}
+  .recommendation-item button{min-width:0;min-height:37px;padding:7px 4px;white-space:nowrap}
+}
+@media(max-width:440px){
+  .track-list .list-header,.track-list .track-row{grid-template-columns:minmax(0,1fr) repeat(4,35px)}
+  .track-list .track-row:has(.track-reorder){grid-template-columns:minmax(0,1fr) 34px repeat(4,35px)}
+  .track-list .track-row .row-action{width:35px}
+  .track-reorder button{width:30px;min-height:25px}
+}

@@ -17,6 +17,7 @@ const playlistsFile = path.resolve(process.env.AFTER_GLOW_PLAYLISTS_FILE || path
 ));
 const app = express();
 const searches = new Map();
+const recommendations = new Map();
 const streams = new Map();
 const resolving = new Map();
 const saving = new Map();
@@ -153,6 +154,28 @@ function song(entry) {
   };
 }
 
+const localId = /^local-[a-f0-9]{24}$/;
+const recommendationTTL = 10 * 60 * 1000;
+
+// Search results are flat metadata only: never fetch or download their audio here.
+export async function recommendTracks(seed, artist, title, search = async query => {
+  const raw = await run(['--flat-playlist', '--dump-single-json', '--skip-download', '--no-warnings', `ytsearch14:${query}`], 60000);
+  return JSON.parse(raw).entries || [];
+}, excludedId = null) {
+  const tracks = [];
+  const seen = new Set([seed, excludedId]);
+  for (const query of [`${artist} songs like ${title}`, `${artist} similar songs`]) {
+    const entries = await search(query);
+    for (const entry of entries) {
+      if (!entry || typeof entry.id !== 'string' || !videoId.test(entry.id) || seen.has(entry.id)) continue;
+      seen.add(entry.id);
+      tracks.push(song(entry));
+      if (tracks.length === 8) return tracks;
+    }
+  }
+  return tracks;
+}
+
 function playlistError(message) {
   const error = new Error(message);
   error.code = 'INVALID_PLAYLISTS';
@@ -250,6 +273,33 @@ app.get('/api/search', async (req, res) => {
   } catch (error) { res.status(502).json({ error: error.message }); }
 });
 
+app.get('/api/recommendations', async (req, res) => {
+  const seed = String(req.query.seed || '');
+  if (!videoId.test(seed) && !localId.test(seed))
+    return res.status(400).json({ error: 'Invalid track ID.' });
+  let artist = String(req.query.artist || '').trim().slice(0, 120);
+  let title = String(req.query.title || '').trim().slice(0, 120);
+  try {
+    const local = localId.test(seed) ? (await localLibrary()).find(item => item.id === seed) : null;
+    if (localId.test(seed) && !local) return res.status(404).json({ error: 'Seed track not found.' });
+    if (!artist || !title) {
+      const track = local || song(JSON.parse(await run(['--dump-single-json', '--skip-download', '--no-warnings', '--no-playlist',
+          `https://www.youtube.com/watch?v=${seed}`], 60000)));
+      artist ||= track.artist;
+      title ||= track.title;
+    }
+    if (!artist || !title) return res.status(400).json({ error: 'Artist and title are required.' });
+    const key = JSON.stringify([seed, artist.toLowerCase(), title.toLowerCase()]);
+    const cached = recommendations.get(key);
+    if (cached && Date.now() - cached.time < recommendationTTL) return res.json({ tracks: cached.tracks });
+    const originalId = local?.name.match(/ - yt-([\w-]{11})\.[^.]+$/)?.[1];
+    const tracks = await recommendTracks(seed, artist, title, undefined, originalId);
+    recommendations.set(key, { time: Date.now(), tracks });
+    if (recommendations.size > 100) recommendations.delete(recommendations.keys().next().value);
+    res.json({ tracks });
+  } catch (error) { res.status(502).json({ error: error.message || 'Recommendations unavailable.' }); }
+});
+
 app.get('/api/track/:id', async (req, res) => {
   if (!videoId.test(req.params.id)) return res.status(400).json({ error: 'Invalid video ID.' });
   try {
@@ -296,9 +346,12 @@ async function localLibrary() {
       else if (entry.isFile() && audioExt.test(entry.name)) {
         const id = `local-${createHash('sha256').update(subpath.toLowerCase()).digest('hex').slice(0, 24)}`;
         const file = path.join(folder, entry.name);
+        const stem = path.basename(entry.name, path.extname(entry.name));
+        const youtubeId = stem.match(/ - yt-([A-Za-z0-9_-]{11})$/)?.[1] || null;
         found.push({
           id, file, name: entry.name,
-          title: path.basename(entry.name, path.extname(entry.name)).replace(/ - yt-[\w-]{11}$/, '').replace(/_/g, ' '),
+          title: (youtubeId ? stem.slice(0, -` - yt-${youtubeId}`.length) : stem).replace(/_/g, ' '),
+          youtubeId,
           artist: relative ? path.basename(relative) : 'Your library',
           duration: 0, thumbnail: '', modifiedAt: (await fs.stat(file)).mtime.toISOString()
         });
@@ -398,6 +451,13 @@ async function resolveAudio(id, refresh = false) {
   try { return await pending; } finally { resolving.delete(id); }
 }
 
+app.post('/api/prefetch/:id', (req, res) => {
+  const id = req.params.id;
+  if (!videoId.test(id)) return res.status(400).json({ error: 'Invalid video ID.' });
+  void resolveAudio(id).catch(() => {}); // Resolution only; no upstream audio request.
+  res.status(202).json({ ok: true });
+});
+
 async function relayAudio(req, res, download = false) {
   const id = req.params.id;
   if (!videoId.test(id)) return res.status(400).json({ error: 'Invalid video ID.' });
@@ -474,13 +534,13 @@ app.post('/api/save/:id', async (req, res) => {
   const name = String(req.body?.title || 'track').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '').slice(0, 90) || 'track';
   if (!saving.has(id)) {
     const work = (async () => {
+      const existing = (await localLibrary()).find(track => track.youtubeId === id);
+      if (existing) return publicTrack(existing);
       let source = await resolveAudio(id);
       const url = new URL(source.url);
       const mime = decodeURIComponent(url.searchParams.get('mime') || '');
       const extension = mime.includes('webm') ? 'webm' : mime.includes('mpeg') ? 'mp3' : 'm4a';
       const file = path.join(musicDir, `${name} - yt-${id}.${extension}`);
-      const existing = (await localLibrary()).find(track => track.name.endsWith(`-${id}.${extension}`));
-      if (existing) return publicTrack(existing);
       const temporary = path.join(musicDir, `.upload-${randomUUID()}`);
       try {
         try { await saveRangedAudio(source.url, temporary); }

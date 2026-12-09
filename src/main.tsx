@@ -9,9 +9,10 @@ import {
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import ReactiveVisual, { type VisualMode } from './ReactiveVisual';
 import { colorFromArtwork, type ArtworkColor } from './artwork-color';
+import { DjEngine } from './dj-engine';
 import './styles.css';
 
-type Track = { id: string; title: string; artist: string; duration: number; thumbnail: string; modifiedAt?: string };
+type Track = { id: string; title: string; artist: string; duration: number; thumbnail: string; modifiedAt?: string; youtubeId?: string };
 type Playlist = { id: string; name: string; tracks: Track[] };
 type View = 'discover' | 'liked' | 'queue' | 'local' | 'playlists';
 type BackgroundStyle = 'aura' | 'noir' | 'horizon';
@@ -124,9 +125,29 @@ function App() {
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(0.8);
+  const [djEnabled, setDjEnabled] = useState(() => localStorage.getItem('afterglow:dj') === 'true');
+  const [djSeconds, setDjSeconds] = useState(() => Math.max(3, Math.min(12, Number(localStorage.getItem('afterglow:dj-seconds')) || 6)));
+  const [recommendations, setRecommendations] = useState<Track[]>([]);
+  const [recommendationStatus, setRecommendationStatus] = useState<'idle' | 'loading' | 'error'>('idle');
+  const [actionTrack, setActionTrack] = useState<Track | null>(null);
   const [shuffle, setShuffle] = useState(false);
   const [showMobileNav, setShowMobileNav] = useState(false);
   const audio = useRef<HTMLAudioElement>(null);
+  const secondAudio = useRef<HTMLAudioElement>(null);
+  const engine = useRef<DjEngine | null>(null);
+  const nextHandler = useRef<() => void>(() => {});
+  const prewarmHandler = useRef<() => void>(() => {});
+  const failedTrackIds = useRef(new Set<string>());
+  const failedLocalFallback = useRef<string | null>(null);
+  const queueRef = useRef(queue);
+  queueRef.current = queue;
+  const currentRef = useRef(current);
+  currentRef.current = current;
+  const sourceRef = useRef<Track[]>(featured);
+  const sourceCursor = useRef(-1);
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const held = useRef(false);
+  const holdOrigin = useRef<{ x: number; y: number } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const shouldPlay = useRef(false);
   const playlistsRef = useRef<Playlist[]>([]);
@@ -152,6 +173,50 @@ function App() {
   useEffect(() => { localStorage.setItem('afterglow:background', backgroundStyle); }, [backgroundStyle]);
   useEffect(() => { localStorage.setItem('afterglow:auto-accent', String(autoAccent)); }, [autoAccent]);
   useEffect(() => { localStorage.setItem('afterglow:library-layout', libraryLayout); }, [libraryLayout]);
+  useEffect(() => { localStorage.setItem('afterglow:dj', String(djEnabled)); localStorage.setItem('afterglow:dj-seconds', String(djSeconds)); engine.current?.configure(djEnabled, djSeconds, volume); }, [djEnabled, djSeconds, volume]);
+  useEffect(() => {
+    if (!audio.current || !secondAudio.current) return;
+    const dj = new DjEngine([audio.current, secondAudio.current], {
+      switched: id => {
+        const queued = queueRef.current;
+        const track = queued.find(item => item.id === id) || sourceRef.current.find(item => item.id === id);
+        if (queued[0]?.id === id) setQueue(items => items.slice(1));
+        const index = sourceRef.current.findIndex(item => item.id === id);
+        if (index >= 0) sourceCursor.current = index;
+        if (track) setCurrent(track);
+      },
+      settled: () => prewarmHandler.current(),
+      ready: length => { setStatus('ready'); if (length) setDuration(length); },
+      time: (position, length) => { setTime(Math.floor(position)); if (length) setDuration(length); },
+      playing: setPlaying,
+      blocked: () => { setStatus('ready'); setMessage('Ready to play. Tap play to start this track.'); },
+      ended: () => nextHandler.current(),
+      error: () => {
+        const currentId = engine.current?.trackId;
+        if (currentId && failedLocalFallback.current !== currentId && engine.current?.isUsingDownloadedCopy) {
+          failedLocalFallback.current = currentId;
+          engine.current.dropDownloaded(currentId);
+          setMessage('Offline copy could not play. Trying online audio…');
+          engine.current.load(currentId, true);
+          return;
+        }
+        if (currentId) failedTrackIds.current.add(currentId);
+        const choices = new Set([...sourceRef.current, ...queueRef.current].map(track => track.id));
+        if (currentId && [...choices].some(id => !failedTrackIds.current.has(id))) {
+          setMessage('This song is unavailable. Skipping to the next one…');
+          setTimeout(() => {
+            if (engine.current?.trackId === currentId && !engine.current.isPlaying) nextHandler.current();
+          }, 350);
+        } else {
+          setStatus('error');
+          setMessage('These tracks could not be played. Check the files or your connection.');
+        }
+      }
+    });
+    engine.current = dj;
+    dj.configure(djEnabled, djSeconds, volume);
+    return () => { engine.current = null; dj.dispose(); };
+  }, []);
   useEffect(() => {
     let cancelled = false;
     fetch('/api/playlists').then(response => {
@@ -200,6 +265,7 @@ function App() {
     const key = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       setPickerTrack(null);
+      setActionTrack(null);
       setPlaylistCreating(false);
       setMobilePlayerOpen(false);
       setVisualFullscreen(false);
@@ -209,9 +275,9 @@ function App() {
     return () => { window.removeEventListener('keydown', key); if (beatFrame.current !== null) cancelAnimationFrame(beatFrame.current); void audioContext.current?.close(); };
   }, []);
   useEffect(() => {
-    if (!pickerTrack && !mobilePlayerOpen && !visualFullscreen) return;
-    const picker = !!pickerTrack;
-    const dialog = document.querySelector<HTMLElement>(picker ? '.playlist-picker' : visualFullscreen ? '.fullscreen-listening' : '.mobile-now-playing');
+    if (!pickerTrack && !actionTrack && !mobilePlayerOpen && !visualFullscreen) return;
+    const picker = !!pickerTrack || !!actionTrack;
+    const dialog = document.querySelector<HTMLElement>(pickerTrack ? '.playlist-picker' : actionTrack ? '.track-action-sheet' : visualFullscreen ? '.fullscreen-listening' : '.mobile-now-playing');
     if (!dialog) return;
     modalReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (picker) {
@@ -232,23 +298,10 @@ function App() {
       if (picker) for (const item of document.querySelectorAll<HTMLElement>('.main-content,.sidebar,.player-bar,.mobile-tabs')) item.inert = false;
       modalReturnFocus.current?.focus();
     };
-  }, [pickerTrack, mobilePlayerOpen, visualFullscreen]);
+  }, [pickerTrack, actionTrack, mobilePlayerOpen, visualFullscreen]);
   const enableAudioVisualization = () => {
-    if (!audio.current) return;
-    try {
-      if (!audioContext.current) {
-        const context = new AudioContext();
-        const source = context.createMediaElementSource(audio.current);
-        const node = context.createAnalyser();
-        node.fftSize = 256;
-        node.smoothingTimeConstant = .75;
-        source.connect(node);
-        node.connect(context.destination);
-        audioContext.current = context;
-        analyser.current = node;
-      }
-      void audioContext.current.resume();
-    } catch { /* Audio remains playable without visualization if Web Audio is unavailable. */ }
+    engine.current?.enableAudio();
+    analyser.current = engine.current?.analysis || null;
   };
   const stopBeatLoop = () => {
     if (beatFrame.current !== null) cancelAnimationFrame(beatFrame.current);
@@ -309,6 +362,17 @@ function App() {
       setLocalFolder(data.folder || '');
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not read local music.'); }
   };
+  useEffect(() => { void refreshLocal(); }, []);
+  useEffect(() => {
+    engine.current?.setDownloadedTracks(localTracks);
+    // A previously downloaded playlist item must not wait on YouTube if its
+    // first online attempt is still resolving. Never interrupt audible media.
+    if (current && !current.id.startsWith('local-') && localTracks.some(track => track.youtubeId === current.id)
+      && engine.current?.trackId === current.id && !engine.current.isPlaying
+      && status === 'loading') {
+      engine.current.load(current.id, true);
+    }
+  }, [localTracks]);
   useEffect(() => {
     if (view !== 'local') return;
     void refreshLocal();
@@ -318,25 +382,23 @@ function App() {
     document.addEventListener('visibilitychange', refreshWhenVisible);
     return () => document.removeEventListener('visibilitychange', refreshWhenVisible);
   }, [view]);
-  useEffect(() => { if (audio.current) audio.current.volume = volume; }, [volume]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.code === 'Space' && !pickerTrack && !mobilePlayerOpen && !visualFullscreen && !(event.target instanceof HTMLInputElement) && !(event.target instanceof HTMLButtonElement)) {
         event.preventDefault();
-        if (audio.current && status === 'ready') { if (audio.current.paused) audio.current.play().catch(() => {}); else audio.current.pause(); }
+         if (engine.current && status === 'ready') { if (!engine.current.isPlaying) void engine.current.play().catch(() => {}); else engine.current.pause(); }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [status, pickerTrack, mobilePlayerOpen, visualFullscreen]);
+  }, [status, pickerTrack, actionTrack, mobilePlayerOpen, visualFullscreen]);
   const openFullscreen = useCallback(() => { setMobilePlayerOpen(false); setVisualFullscreen(true); }, []);
 
   useEffect(() => {
-    if (!current || !audio.current) return;
+    if (!current || !engine.current || engine.current.trackId === current.id) return;
     setStatus('loading'); setTime(0); setDuration(current.duration || 0); setPlaying(false);
-    audio.current.pause();
-    audio.current.src = current.id.startsWith('local-') ? `/api/local/${current.id}` : `/api/stream/${current.id}`;
-    audio.current.load();
+    engine.current.load(current.id, shouldPlay.current, true);
+    shouldPlay.current = false;
   }, [current?.id]);
 
   const importFiles = async (files: FileList | null) => {
@@ -363,10 +425,14 @@ function App() {
     await refreshLocal();
     setQueue(items => items.filter(x => x.id !== track.id));
     setLiked(items => items.filter(x => x.id !== track.id));
-    if (current?.id === track.id) { audio.current?.pause(); setCurrent(null); setStatus('idle'); }
+    if (current?.id === track.id) { engine.current?.stop(); setCurrent(null); setStatus('idle'); }
   };
   const saveCurrent = async () => {
     if (!current || current.id.startsWith('local-') || saveJob.current) return;
+    if (localTracks.some(track => track.youtubeId === current.id)) {
+      setMessage('Already downloaded. Available for offline playback.');
+      return;
+    }
     const track = current;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -434,12 +500,28 @@ function App() {
     }
   };
 
-  const playTrack = (track: Track) => {
+  const playTrack = (track: Track, source?: Track[]) => {
     setMessage('');
+    if (source || !engine.current?.trackId || !failedTrackIds.current.has(track.id)) failedTrackIds.current.clear();
+    failedLocalFallback.current = null;
     enableAudioVisualization();
     shouldPlay.current = true;
+    if (source) { sourceRef.current = source; sourceCursor.current = source.findIndex(item => item.id === track.id); }
+    else {
+      const index = sourceRef.current.findIndex(item => item.id === track.id);
+      if (index >= 0) sourceCursor.current = index;
+    }
+    if (queueRef.current[0]?.id === track.id) setQueue(items => items.slice(1));
+    else if (view === 'queue') setQueue(items => {
+      const index = items.findIndex(item => item.id === track.id);
+      return index < 0 ? items : items.filter((_, position) => position !== index);
+    });
     if (current?.id === track.id) {
-      if (status === 'ready') audio.current?.play().catch(() => setMessage('Press play again to start audio.'));
+      shouldPlay.current = false;
+      if (engine.current?.element.ended || status === 'error') {
+        setStatus('loading');
+        engine.current?.load(track.id, true);
+      } else if (status === 'ready') void engine.current?.play().catch(() => setMessage('Press play again to start audio.'));
       return;
     }
     setCurrent(track);
@@ -449,32 +531,71 @@ function App() {
     enableAudioVisualization();
     if (!current) { playTrack(featured[0]); return; }
     if (status === 'error') { setCurrent(null); setTimeout(() => playTrack(current), 0); return; }
-    if (status !== 'ready' || !audio.current) return;
-    if (audio.current.paused) audio.current.play().catch(() => setMessage('Press play again to start audio.'));
-    else audio.current.pause();
+    if (status !== 'ready' || !engine.current) return;
+    if (!engine.current.isPlaying) void engine.current.play().catch(() => setMessage('Press play again to start audio.'));
+    else engine.current.pause();
   };
 
-  const next = () => {
-    const list = queue.length ? queue : view === 'local' ? localTracks : view === 'playlists' ? playlists.find(x => x.id === activePlaylistId)?.tracks || [] : results;
-    if (!list.length) return;
-    const index = list.findIndex(item => item.id === current?.id);
-    const nextIndex = shuffle ? Math.floor(Math.random() * list.length) : (index + 1) % list.length;
-    playTrack(list[nextIndex]);
+  const nextTrack = () => {
+    const queued = queueRef.current[0];
+    if (queued) return queued;
+    const list = sourceRef.current;
+    if (!list.length) return null;
+    const index = list.findIndex(item => item.id === currentRef.current?.id);
+    const cursor = index < 0 ? sourceCursor.current : index;
+    if (shuffle && list.length > 1) {
+      const offset = 1 + Math.floor(Math.random() * (list.length - 1));
+      return list[(Math.max(cursor, 0) + offset) % list.length];
+    }
+    return list[(cursor + 1) % list.length];
   };
+  prewarmHandler.current = () => engine.current?.preload(djEnabled && currentRef.current ? nextTrack()?.id || null : null);
+  const next = () => {
+    const track = nextTrack();
+    if (track) {
+      // Retain the failed-ID set while automatically skipping unavailable files.
+      const failed = new Set(failedTrackIds.current);
+      playTrack(track);
+      if (failed.size) failedTrackIds.current = failed;
+    }
+  };
+  nextHandler.current = next;
   const previous = () => {
-    if (audio.current && audio.current.currentTime > 3) { audio.current.currentTime = 0; return; }
-    const list = queue.length ? queue : view === 'local' ? localTracks : view === 'playlists' ? playlists.find(x => x.id === activePlaylistId)?.tracks || [] : results;
+    if (engine.current && engine.current.element.currentTime > 3) { engine.current.seek(0); return; }
+    const list = sourceRef.current;
     if (!list.length) return;
-    const index = list.findIndex(item => item.id === current?.id);
-    playTrack(list[(index - 1 + list.length) % list.length]);
+    const index = list.findIndex(item => item.id === currentRef.current?.id);
+    playTrack(list[((index < 0 ? sourceCursor.current : index) - 1 + list.length) % list.length]);
   };
 
   const toggleLike = (track: Track) => setLiked(items =>
     items.some(x => x.id === track.id) ? items.filter(x => x.id !== track.id) : [track, ...items]
   );
   const addQueue = (track: Track) => {
-    if (queue.some(x => x.id === track.id)) { setMessage('Already in your queue.'); return; }
-    setQueue(items => [...items, track]); setMessage('Added to your queue.');
+    if (queueRef.current.some(item => item.id === track.id)) { setMessage('Already in your queue.'); return; }
+    setQueue(items => [...items, playlistTrack(track)]); setMessage('Added to your queue.');
+  };
+  const playNext = (track: Track) => {
+    setQueue(items => [playlistTrack(track), ...items.filter(item => item.id !== track.id)]); setMessage('Playing next.');
+  };
+  const moveQueue = (index: number, delta: number) => setQueue(items => {
+    const target = index + delta;
+    if (target < 0 || target >= items.length) return items;
+    const next = [...items]; [next[index], next[target]] = [next[target], next[index]]; return next;
+  });
+  const movePlaylistTrack = (index: number, delta: number) => {
+    if (!activePlaylistId) return;
+    commitPlaylists(playlistsRef.current.map(p => {
+      if (p.id !== activePlaylistId || index + delta < 0 || index + delta >= p.tracks.length) return p;
+      const tracks = [...p.tracks];
+      [tracks[index], tracks[index + delta]] = [tracks[index + delta], tracks[index]];
+      if (sourceRef.current.length === p.tracks.length
+        && sourceRef.current.every((item, position) => item.id === p.tracks[position].id)) {
+        sourceRef.current = tracks;
+        sourceCursor.current = tracks.findIndex(item => item.id === currentRef.current?.id);
+      }
+      return { ...p, tracks };
+    }));
   };
   const commitPlaylists = (next: Playlist[]) => {
     playlistsRef.current = next;
@@ -506,6 +627,61 @@ function App() {
     if (!activePlaylistId) return;
     commitPlaylists(playlistsRef.current.map(x => x.id === activePlaylistId ? { ...x, tracks: x.tracks.filter(t => t.id !== trackId) } : x));
   };
+  useEffect(() => {
+    const ids = queue.slice(0, 2).filter(track => !track.id.startsWith('local-') && !localTracks.some(local => local.youtubeId === track.id)).map(track => track.id);
+    if (!queue.length && current) {
+      const list = sourceRef.current;
+      const index = list.findIndex(track => track.id === current.id);
+      for (let offset = 1; offset <= 2 && list.length > offset; offset++) {
+        const track = list[(index + offset) % list.length];
+        if (track && !track.id.startsWith('local-') && !localTracks.some(local => local.youtubeId === track.id) && track.id !== current.id) ids.push(track.id);
+      }
+    }
+    // Server prefetch resolves stream URLs only. Do not request full audio here.
+    for (const id of [...new Set(ids)].slice(0, 2)) void fetch(`/api/prefetch/${encodeURIComponent(id)}`, { method: 'POST' }).catch(() => {});
+    prewarmHandler.current();
+  }, [queue, current?.id, djEnabled, shuffle, localTracks]);
+
+  useEffect(() => {
+    if (!current) return;
+    const controller = new AbortController();
+    setRecommendationStatus('loading');
+    const params = new URLSearchParams({ seed: current.id, artist: current.artist, title: current.title });
+    void fetch(`/api/recommendations?${params}`, { signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error('Recommendations unavailable');
+        const data = await response.json();
+        return Array.isArray(data.tracks) ? data.tracks as Track[] : Array.isArray(data.recommendations) ? data.recommendations as Track[] : [];
+      })
+      .then(tracks => { setRecommendations(tracks.filter(track => track && typeof track.id === 'string' && track.id !== current.id)); setRecommendationStatus('idle'); })
+      .catch(() => { if (!controller.signal.aborted) setRecommendationStatus('error'); });
+    return () => controller.abort();
+  }, [current?.id]);
+
+  const holdProps = (track: Track) => ({
+    onPointerDown: (event: React.PointerEvent) => {
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      held.current = false;
+      holdOrigin.current = { x: event.clientX, y: event.clientY };
+      if (holdTimer.current) clearTimeout(holdTimer.current);
+      holdTimer.current = setTimeout(() => { held.current = true; setActionTrack(track); }, 550);
+    },
+    onPointerMove: (event: React.PointerEvent) => {
+      const origin = holdOrigin.current;
+      if (origin && Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 12) {
+        if (holdTimer.current) clearTimeout(holdTimer.current);
+        holdOrigin.current = null;
+      }
+    },
+    onPointerUp: () => { if (holdTimer.current) clearTimeout(holdTimer.current); holdOrigin.current = null; },
+    onPointerCancel: () => { if (holdTimer.current) clearTimeout(holdTimer.current); holdOrigin.current = null; },
+    onPointerLeave: () => { if (holdTimer.current) clearTimeout(holdTimer.current); holdOrigin.current = null; },
+    onContextMenu: (event: React.MouseEvent) => { event.preventDefault(); held.current = true; setActionTrack(track); },
+    onClick: (event: React.MouseEvent) => {
+      if (held.current) { event.preventDefault(); held.current = false; return; }
+      playTrack(track, view === 'playlists' && activePlaylistId ? playlistsRef.current.find(p => p.id === activePlaylistId)?.tracks : view === 'queue' ? undefined : visible);
+    }
+  });
 
   const doSearch = async (input = query) => {
     const text = input.trim();
@@ -531,9 +707,10 @@ function App() {
   };
 
   const activePlaylist = playlists.find(x => x.id === activePlaylistId) || null;
+  const downloadedIds = useMemo(() => new Set(localTracks.map(track => track.youtubeId).filter((id): id is string => !!id)), [localTracks]);
   const useGrid = libraryLayout === 'grid' && (view === 'local' || view === 'liked' || (view === 'playlists' && !!activePlaylist));
   const visibleUnsorted = view === 'liked' ? liked : view === 'queue' ? queue : view === 'local' ? localTracks : view === 'playlists' ? activePlaylist?.tracks || [] : results;
-  const visible = useMemo(() => (view === 'local' || (view === 'playlists' && activePlaylist))
+  const visible = useMemo(() => (view === 'local')
     ? visibleUnsorted.filter(track => `${track.title} ${track.artist}`.toLowerCase().includes(localQuery.toLowerCase().trim())).sort((a, b) => sortMode === 'title' ? a.title.localeCompare(b.title) : sortMode === 'artist' ? a.artist.localeCompare(b.artist) : (Date.parse(b.modifiedAt || '') || 0) - (Date.parse(a.modifiedAt || '') || 0))
     : visibleUnsorted, [view, visibleUnsorted, activePlaylist, localQuery, sortMode]);
   const title = view === 'liked' ? 'Your favorites' : view === 'queue' ? 'Up next' : view === 'local' ? 'Your local music' : view === 'playlists' ? activePlaylist?.name || 'Your playlists' : searchTerm ? `Results for “${searchTerm}”` : 'On repeat lately';
@@ -545,12 +722,16 @@ function App() {
     const isLiked = liked.some(x => x.id === track.id);
     return (
       <div className={`track-row ${active ? 'active' : ''}`} key={track.id}>
-        <button className="row-main" onClick={() => playTrack(track)} aria-label={`Play ${track.title} by ${track.artist}`}>
+        <button className="row-main" {...holdProps(track)} aria-label={`Play ${track.title} by ${track.artist}`}>
           <span className="track-number">{active && playing ? <span className="tiny-bars"><i/><i/><i/></span> : String(index + 1).padStart(2, '0')}</span>
           <span className="row-art">{track.thumbnail ? <img src={track.thumbnail} alt="" loading="lazy" /> : <Music2 size={19}/>}<span className="row-art-play"><Play size={14} fill="currentColor" /></span></span>
-          <span className="row-meta"><strong>{track.title}</strong><small>{track.artist}</small></span>
+          <span className="row-meta"><strong>{track.title}</strong><small>{track.artist}{(downloadedIds.has(track.id) || track.id.startsWith('local-')) && <span className="offline-badge"> · OFFLINE</span>}</small></span>
         </button>
         <span className="row-duration">{track.duration ? formatTime(track.duration) : '—'}</span>
+        {(view === 'queue' || (view === 'playlists' && activePlaylist)) && <span className="track-reorder">
+          <button aria-label={`Move ${track.title} up`} disabled={index === 0} onClick={() => view === 'queue' ? moveQueue(index, -1) : movePlaylistTrack(index, -1)}>↑</button>
+          <button aria-label={`Move ${track.title} down`} disabled={index === visible.length - 1} onClick={() => view === 'queue' ? moveQueue(index, 1) : movePlaylistTrack(index, 1)}>↓</button>
+        </span>}
         <button className={`icon-btn row-action ${isLiked ? 'is-liked' : ''}`} title={isLiked ? 'Remove from favorites' : 'Add to favorites'} aria-label={isLiked ? `Remove ${track.title} from favorites` : `Favorite ${track.title}`} onClick={() => toggleLike(track)}>
           <Heart size={17} fill={isLiked ? 'currentColor' : 'none'} />
         </button>
@@ -562,12 +743,13 @@ function App() {
           <button className="icon-btn row-action" title="Remove from queue" aria-label={`Remove ${track.title} from queue`} onClick={() => setQueue(items => items.filter(x => x.id !== track.id))}><X size={17}/></button> :
           <button className="icon-btn row-action" title="Add to queue" aria-label={`Add ${track.title} to queue`} onClick={() => addQueue(track)}><Plus size={18}/></button>}
         <button className="icon-btn row-action playlist-row-action" title="Add to playlist" aria-label={`Add ${track.title} to playlist`} onClick={() => setPickerTrack(track)}><ListPlus size={18}/></button>
+        <button className="icon-btn row-action track-more-action" title="More song actions" aria-label={`More actions for ${track.title}`} onClick={() => setActionTrack(track)}>•••</button>
       </div>
     );
   };
 
   return (
-    <div className={`app-shell theme-${theme} bg-${backgroundStyle} ${calm ? 'calm-mode' : ''}`} style={autoAccent && artworkColor ? { '--accent': artworkColor.accent, '--accent-dark': artworkColor.dark, '--accent-ink': artworkColor.ink } as React.CSSProperties : undefined}>
+    <div className={`app-shell view-${view} theme-${theme} bg-${backgroundStyle} ${calm ? 'calm-mode' : ''}`} style={autoAccent && artworkColor ? { '--accent': artworkColor.accent, '--accent-dark': artworkColor.dark, '--accent-ink': artworkColor.ink } as React.CSSProperties : undefined}>
       <aside className={`sidebar ${showMobileNav ? 'sidebar-open' : ''}`}>
         <div className="brand"><div className="brand-symbol"><span/><span/><span/><span/></div><span>afterglow<span className="brand-dot">.</span></span></div>
         <div className="side-section-label">YOUR SPACE</div>
@@ -585,7 +767,8 @@ function App() {
           <div className="theme-swatches" aria-label="Accent theme">{(['rose','violet','mint','gold'] as const).map(color => <button key={color} title={`${color} theme`} aria-label={`${color} theme`} aria-pressed={theme === color} className={`swatch swatch-${color} ${theme === color ? 'chosen' : ''}`} onClick={() => setTheme(color)}/>)}</div>
           <label><span>Match artwork colors</span><input type="checkbox" checked={autoAccent} onChange={event => setAutoAccent(event.target.checked)}/></label>
           <label><span>Ambient motion</span><input type="checkbox" checked={!calm} onChange={event => setCalm(!event.target.checked)}/></label>
-          <label><span>Artwork visual</span><input type="checkbox" checked={visualMode === 'art'} onChange={event => setVisualMode(event.target.checked ? 'art' : 'blob')}/></label>
+           <label><span>Artwork visual</span><input type="checkbox" checked={visualMode === 'art'} onChange={event => setVisualMode(event.target.checked ? 'art' : 'blob')}/></label>
+           <div className="dj-settings"><label><span>DJ crossfade</span><input type="checkbox" checked={djEnabled} onChange={event => setDjEnabled(event.target.checked)}/></label><div className="dj-duration"><span>Fade duration <strong>{djSeconds}s</strong></span><input aria-label="Crossfade duration in seconds" type="range" min="3" max="12" step="1" value={djSeconds} disabled={!djEnabled} onChange={event => setDjSeconds(Number(event.target.value))}/></div></div>
           <div className="settings-range"><span>Visual intensity <strong>{Math.round(visualIntensity * 100)}%</strong></span><input aria-label="Visual intensity" type="range" min=".2" max="1.8" step=".1" value={visualIntensity} onChange={event => setVisualIntensity(Number(event.target.value))}/></div>
           <div className="settings-backdrops"><span>BACKDROP</span><div>{(['aura','noir','horizon'] as const).map(style => <button key={style} onClick={() => setBackgroundStyle(style)} aria-pressed={backgroundStyle === style} className={backgroundStyle === style ? 'selected' : ''}>{style}</button>)}</div></div>
         </div>}
@@ -639,6 +822,7 @@ function App() {
               <div className="section-heading"><div>{view === 'playlists' && activePlaylist && <button className="playlist-back" onClick={() => setActivePlaylistId(null)}><ArrowLeft size={15}/> All playlists</button>}<div className="section-kicker">{view === 'playlists' ? 'CURATED BY YOU' : 'THE GOOD STUFF'}</div><h2>{title}</h2><p>{view === 'liked' ? 'The ones you kept close.' : view === 'queue' ? 'A little line-up of what comes next.' : view === 'local' ? 'Playing from your protected audio folder. Drop files there or import below.' : view === 'playlists' ? activePlaylist ? `${activePlaylist.tracks.length} tracks, one mood. Mix your YouTube finds and local songs.` : 'Your music, your order, your moments.' : searchTerm ? `${results.length} tracks found. Pick one and let it play.` : 'A few good places to start. The rest is yours to find.'}</p></div><span className="track-count">{view === 'playlists' && !activePlaylist ? `${playlists.length} PLAYLISTS` : `${String(visible.length).padStart(2, '0')} TRACKS`}</span></div>
               {view === 'local' && localFolder && <div className="folder-location"><FolderOpen size={15}/><span title={localFolder}>{localFolder}</span><button onClick={() => navigator.clipboard.writeText(localFolder).then(() => setMessage('Folder path copied.')).catch(() => setMessage(localFolder))}>Copy path</button></div>}
               {view === 'local' && <div className="local-actions"><button className="import-button" disabled={importing} onClick={() => fileInput.current?.click()}>{importing ? <LoaderCircle size={17} className="spin"/> : <Plus size={17}/>} {importing ? 'Adding music…' : 'Add music to after glow audio'}</button><button className="refresh-button" onClick={() => void refreshLocal()}>Refresh folder</button></div>}
+              {view === 'playlists' && activePlaylist && <div className="dj-playlist-controls"><button className="import-button" disabled={!activePlaylist.tracks.length} onClick={() => { if (activePlaylist.tracks.length) playTrack(activePlaylist.tracks[0], activePlaylist.tracks); }}><Play size={16}/> Play playlist in order</button><label><input type="checkbox" checked={djEnabled} onChange={event => setDjEnabled(event.target.checked)}/> DJ crossfade</label><label>Fade {djSeconds}s <input type="range" min="3" max="12" step="1" value={djSeconds} disabled={!djEnabled} aria-label="Playlist crossfade duration" onChange={event => setDjSeconds(Number(event.target.value))}/></label></div>}
               {view === 'playlists' && !activePlaylist ? <>
                 <div className="playlist-create">
                   {playlistCreating ? <form onSubmit={event => { event.preventDefault(); createPlaylist(); }}><input autoFocus maxLength={80} placeholder="Give this playlist a name" aria-label="Playlist name" value={newPlaylistName} onChange={event => setNewPlaylistName(event.target.value)}/><button type="submit" disabled={!newPlaylistName.trim()}>Create</button><button type="button" onClick={() => setPlaylistCreating(false)} aria-label="Cancel"><X size={17}/></button></form> :
@@ -653,16 +837,17 @@ function App() {
                 </div>)}</div>
                 {!playlists.length && <div className="empty-state"><ListMusic size={31}/><strong>Your first mix starts here.</strong><span>Create a playlist, then add YouTube tracks and local music to it.</span></div>}
               </> : <>
-                {(view === 'local' || (view === 'playlists' && !!activePlaylist)) && <div className="library-tools"><label><Search size={16}/><input value={localQuery} onChange={event => setLocalQuery(event.target.value)} placeholder="Find in this collection" aria-label="Find in collection"/></label><select aria-label="Sort tracks" value={sortMode} onChange={event => setSortMode(event.target.value as SortMode)}><option value="recent">Recently added</option><option value="title">Title A–Z</option><option value="artist">Artist A–Z</option></select><div className="layout-switch" role="group" aria-label="Library layout"><button className={libraryLayout === 'grid' ? 'selected' : ''} aria-label="Grid view" aria-pressed={libraryLayout === 'grid'} onClick={() => setLibraryLayout('grid')}><Grid2X2 size={17}/></button><button className={libraryLayout === 'list' ? 'selected' : ''} aria-label="List view" aria-pressed={libraryLayout === 'list'} onClick={() => setLibraryLayout('list')}><LayoutList size={17}/></button></div></div>}
+                {(view === 'local' || (view === 'playlists' && !!activePlaylist)) && <div className="library-tools"><label><Search size={16}/><input value={localQuery} onChange={event => setLocalQuery(event.target.value)} placeholder="Find in this collection" aria-label="Find in collection"/></label>{view === 'local' && <select aria-label="Sort tracks" value={sortMode} onChange={event => setSortMode(event.target.value as SortMode)}><option value="recent">Recently added</option><option value="title">Title A–Z</option><option value="artist">Artist A–Z</option></select>}<div className="layout-switch" role="group" aria-label="Library layout"><button className={libraryLayout === 'grid' ? 'selected' : ''} aria-label="Grid view" aria-pressed={libraryLayout === 'grid'} onClick={() => setLibraryLayout('grid')}><Grid2X2 size={17}/></button><button className={libraryLayout === 'list' ? 'selected' : ''} aria-label="List view" aria-pressed={libraryLayout === 'list'} onClick={() => setLibraryLayout('list')}><LayoutList size={17}/></button></div></div>}
                 {view === 'liked' && <div className="library-tools liked-tools"><span>THE TRACKS YOU KEPT</span><div className="layout-switch" role="group" aria-label="Library layout"><button className={libraryLayout === 'grid' ? 'selected' : ''} aria-label="Grid view" aria-pressed={libraryLayout === 'grid'} onClick={() => setLibraryLayout('grid')}><Grid2X2 size={17}/></button><button className={libraryLayout === 'list' ? 'selected' : ''} aria-label="List view" aria-pressed={libraryLayout === 'list'} onClick={() => setLibraryLayout('list')}><LayoutList size={17}/></button></div></div>}
                 {visible.length ? useGrid ? <div className="cover-grid">{visible.map(track => <div className="cover-card" key={track.id}>
-                  <button className="cover-art" onClick={() => playTrack(track)} aria-label={`Play ${track.title}`} style={!track.thumbnail ? { '--cover-hue': `${[...track.id].reduce((n, char) => n + char.charCodeAt(0), 0) % 360}deg` } as React.CSSProperties : undefined}>{track.thumbnail ? <img src={track.thumbnail} alt=""/> : <span className="cover-fallback"><Music2 size={38}/><span>{track.title.slice(0, 1).toUpperCase()}</span></span>}<span className="cover-play"><Play size={20} fill="currentColor"/></span></button>
-                  <div className="cover-info"><strong title={track.title}>{track.title}</strong><span>{track.artist}</span></div>
-                  <div className="cover-actions"><button aria-label={`Favorite ${track.title}`} title="Favorite" className={liked.some(x => x.id === track.id) ? 'is-liked' : ''} onClick={() => toggleLike(track)}><Heart size={16} fill={liked.some(x => x.id === track.id) ? 'currentColor' : 'none'}/></button><button aria-label={`Queue ${track.title}`} title="Add to queue" onClick={() => addQueue(track)}><Plus size={17}/></button><button aria-label={`Add ${track.title} to playlist`} title="Add to playlist" onClick={() => setPickerTrack(track)}><ListPlus size={17}/></button>{view === 'local' && <button aria-label={`Delete ${track.title} from local library`} title="Delete file from disk" onClick={() => void removeLocal(track)}><Trash2 size={16}/></button>}{view === 'playlists' && <button aria-label={`Remove ${track.title} from playlist`} title="Remove from playlist" onClick={() => removeFromPlaylist(track.id)}><X size={17}/></button>}</div>
+                  <button className="cover-art" {...holdProps(track)} aria-label={`Play ${track.title}`} style={!track.thumbnail ? { '--cover-hue': `${[...track.id].reduce((n, char) => n + char.charCodeAt(0), 0) % 360}deg` } as React.CSSProperties : undefined}>{track.thumbnail ? <img src={track.thumbnail} alt=""/> : <span className="cover-fallback"><Music2 size={38}/><span>{track.title.slice(0, 1).toUpperCase()}</span></span>}<span className="cover-play"><Play size={20} fill="currentColor"/></span></button>
+                   <div className="cover-info"><strong title={track.title}>{track.title}</strong><span>{track.artist}{(downloadedIds.has(track.id) || track.id.startsWith('local-')) && <span className="offline-badge"> · OFFLINE</span>}</span></div>
+                  <div className="cover-actions"><button aria-label={`Favorite ${track.title}`} title="Favorite" className={liked.some(x => x.id === track.id) ? 'is-liked' : ''} onClick={() => toggleLike(track)}><Heart size={16} fill={liked.some(x => x.id === track.id) ? 'currentColor' : 'none'}/></button><button aria-label={`Queue ${track.title}`} title="Add to queue" onClick={() => addQueue(track)}><Plus size={17}/></button><button aria-label={`Add ${track.title} to playlist`} title="Add to playlist" onClick={() => setPickerTrack(track)}><ListPlus size={17}/></button><button className="track-more-action" aria-label={`More actions for ${track.title}`} onClick={() => setActionTrack(track)}>•••</button>{view === 'playlists' && <span className="playlist-reorder"><button disabled={activePlaylist?.tracks.findIndex(t => t.id === track.id) === 0} aria-label={`Move ${track.title} up`} onClick={() => movePlaylistTrack(activePlaylist!.tracks.findIndex(t => t.id === track.id), -1)}>↑</button><button disabled={activePlaylist?.tracks.findIndex(t => t.id === track.id) === activePlaylist!.tracks.length - 1} aria-label={`Move ${track.title} down`} onClick={() => movePlaylistTrack(activePlaylist!.tracks.findIndex(t => t.id === track.id), 1)}>↓</button></span>}{view === 'local' && <button aria-label={`Delete ${track.title} from local library`} title="Delete file from disk" onClick={() => void removeLocal(track)}><Trash2 size={16}/></button>}{view === 'playlists' && <button aria-label={`Remove ${track.title} from playlist`} title="Remove from playlist" onClick={() => removeFromPlaylist(track.id)}><X size={17}/></button>}</div>
                 </div>)}</div> : <div className="track-list"><div className="list-header"><span>TRACK</span><span>TIME</span><span/><span/><span/></div>{visible.map((track, index) => <TrackRow key={track.id} track={track} index={index}/>)}</div> :
                   <div className="empty-state"><Music2 size={30}/><strong>It's quiet in here.</strong><span>{localQuery ? 'No tracks match that search.' : view === 'liked' ? 'Tap a heart on a song to save it here.' : view === 'queue' ? 'Add songs to your queue with the plus button.' : view === 'local' ? 'Put audio files in your local library, or use the add button above.' : view === 'playlists' ? 'Add tracks to this playlist from Discover or Local music.' : 'Try another search or paste a YouTube link.'}</span></div>}
               </>}
               {view === 'discover' && !searchTerm && <button className="explore-more" onClick={() => doSearch('new indie music 2025')}>Go down the rabbit hole <ArrowRight size={18}/></button>}
+              {current && <section className="recommendations-panel" aria-label="Recommended songs"><h3>More like {current.title}</h3>{recommendationStatus === 'loading' && <p>Finding your next favorite…</p>}{recommendationStatus === 'error' && <p>Recommendations unavailable right now.</p>}<div className="recommendations-list">{recommendations.map(track => <div className="recommendation-item" key={track.id}><span>{track.thumbnail && <img src={track.thumbnail} alt="" loading="lazy"/>}{track.title} — {track.artist}</span><button onClick={() => playNext(track)}>Play next</button><button onClick={() => addQueue(track)}>Add to queue</button><button onClick={() => setPickerTrack(track)}>Add to playlist</button></div>)}</div></section>}
             </div>
             <aside className="right-column">
               <div className="now-card">
@@ -695,10 +880,10 @@ function App() {
             <button className="icon-btn" title="Next track" aria-label="Next track" onClick={next}><SkipForward size={20} fill="currentColor"/></button>
             <button className="icon-btn small-control" title="Queue" aria-label="Show queue" onClick={() => setView('queue')}><ListMusic size={18}/></button>
           </div>
-          <div className="timeline"><span>{formatTime(time)}</span><input aria-label="Seek" type="range" min="0" max={duration || 1} value={Math.min(time, duration || 1)} onChange={event => { if (audio.current) { audio.current.currentTime = Number(event.target.value); setTime(Number(event.target.value)); } }} style={{ '--progress': `${duration ? time / duration * 100 : 0}%` } as React.CSSProperties}/><span>{formatTime(duration)}</span></div>
+           <div className="timeline"><span>{formatTime(time)}</span><input aria-label="Seek" type="range" min="0" max={duration || 1} value={Math.min(time, duration || 1)} onChange={event => { engine.current?.seek(Number(event.target.value)); }} style={{ '--progress': `${duration ? time / duration * 100 : 0}%` } as React.CSSProperties}/><span>{formatTime(duration)}</span></div>
         </div>
         <div className="player-extra">
-          {current && !current.id.startsWith('local-') && <button className="icon-btn download-btn" disabled={saving} onClick={() => void saveCurrent()} title="Save audio to after glow audio" aria-label="Save audio to after glow audio">{saving ? <LoaderCircle size={19} className="spin"/> : <ArrowDownToLine size={19}/>}</button>}
+          {current && !current.id.startsWith('local-') && <button className="icon-btn download-btn" disabled={saving || downloadedIds.has(current.id)} onClick={() => void saveCurrent()} title={downloadedIds.has(current.id) ? 'Already downloaded — available offline' : 'Save audio to after glow audio'} aria-label={downloadedIds.has(current.id) ? 'Already downloaded' : 'Save audio to after glow audio'}>{saving ? <LoaderCircle size={19} className="spin"/> : <ArrowDownToLine size={19}/>}</button>}
           {volume === 0 ? <VolumeX size={19}/> : <Volume2 size={19}/>}
           <input aria-label="Volume" type="range" min="0" max="1" step="0.01" value={volume} onChange={event => setVolume(Number(event.target.value))} style={{ '--progress': `${volume * 100}%` } as React.CSSProperties}/>
         </div>
@@ -712,10 +897,11 @@ function App() {
           <div className="mobile-now-top"><button ref={closePlayerButton} onClick={() => setMobilePlayerOpen(false)} aria-label="Close player"><ChevronDown size={26}/></button><span>AFTERGLOW / NOW PLAYING</span><button onClick={() => { setMobilePlayerOpen(false); setView('queue'); }} aria-label="Open queue"><ListMusic size={21}/></button></div>
           <motion.div layoutId={reducedMotion ? undefined : 'now-playing-art'} className="mobile-reactive-shell"><ReactiveVisual className="mobile-reactive" thumbnail={hero.thumbnail} title={hero.title} playing={playing} mode={visualMode} onModeChange={setVisualMode} onMaximize={openFullscreen}/></motion.div>
           <div className="mobile-now-details"><div><span className="section-kicker">YOUR CURRENT FREQUENCY</span><h2>{current?.title || 'Find your frequency'}</h2><p>{current?.artist || 'Pick a track to get started'}</p></div>{current && <button className={`icon-btn ${liked.some(x => x.id === current.id) ? 'is-liked' : ''}`} onClick={() => toggleLike(current)} aria-label="Toggle favorite"><Heart size={22} fill={liked.some(x => x.id === current.id) ? 'currentColor' : 'none'}/></button>}</div>
-          <div className="mobile-now-timeline"><input aria-label="Seek in full player" type="range" min="0" max={duration || 1} value={Math.min(time, duration || 1)} onChange={event => { if (audio.current) audio.current.currentTime = Number(event.target.value); }} style={{ '--progress': `${duration ? time / duration * 100 : 0}%` } as React.CSSProperties}/><div><span>{formatTime(time)}</span><span>{formatTime(duration)}</span></div></div>
+           <div className="mobile-now-timeline"><input aria-label="Seek in full player" type="range" min="0" max={duration || 1} value={Math.min(time, duration || 1)} onChange={event => { engine.current?.seek(Number(event.target.value)); }} style={{ '--progress': `${duration ? time / duration * 100 : 0}%` } as React.CSSProperties}/><div><span>{formatTime(time)}</span><span>{formatTime(duration)}</span></div></div>
           <div className="mobile-now-controls"><button onClick={() => setShuffle(!shuffle)} className={shuffle ? 'control-on' : ''} aria-label="Shuffle" aria-pressed={shuffle}><Shuffle size={22}/></button><button onClick={previous} aria-label="Previous"><SkipBack size={28} fill="currentColor"/></button><button className="mobile-now-play" onClick={togglePlay} disabled={status === 'loading'} aria-label={playing ? 'Pause' : 'Play'}>{status === 'loading' ? <LoaderCircle size={25} className="spin"/> : playing ? <Pause size={26} fill="currentColor"/> : <Play size={26} fill="currentColor"/>}</button><button onClick={next} aria-label="Next"><SkipForward size={28} fill="currentColor"/></button><button onClick={() => { if (current) { setMobilePlayerOpen(false); setPickerTrack(current); } }} disabled={!current} aria-label="Add current track to playlist"><ListPlus size={22}/></button></div>
-           {saveProgress && <DownloadProgress progress={saveProgress} className="download-progress-modal"/>}
-           {current && !current.id.startsWith('local-') && <button className="mobile-save-track" disabled={saving} onClick={() => void saveCurrent()}><ArrowDownToLine size={18}/>{saving && saveProgress?.id === current.id ? saveProgress.percent !== null ? `Downloading ${saveProgress.percent}%` : saveProgress.phase === 'preparing' ? 'Preparing download…' : 'Saving to your library…' : 'Save this track offline'}</button>}
+            <label className="mobile-now-volume"><Volume2 size={18}/><span>Volume</span><input aria-label="Volume in full player" type="range" min="0" max="1" step="0.01" value={volume} onChange={event => setVolume(Number(event.target.value))}/><strong>{Math.round(volume * 100)}%</strong></label>
+            {saveProgress && <DownloadProgress progress={saveProgress} className="download-progress-modal"/>}
+           {current && !current.id.startsWith('local-') && <button className="mobile-save-track" disabled={saving || downloadedIds.has(current.id)} onClick={() => void saveCurrent()}><ArrowDownToLine size={18}/>{downloadedIds.has(current.id) ? 'Downloaded · available offline' : saving && saveProgress?.id === current.id ? saveProgress.percent !== null ? `Downloading ${saveProgress.percent}%` : saveProgress.phase === 'preparing' ? 'Preparing download…' : 'Saving to your library…' : 'Save this track offline'}</button>}
         </motion.div>}
       </AnimatePresence>
       {visualFullscreen && <div ref={focusRoot} className="fullscreen-listening" role="dialog" aria-modal="true" aria-label="Fullscreen listening mode">
@@ -730,7 +916,9 @@ function App() {
           {playlistCreating ? <form className="picker-create" onSubmit={event => { event.preventDefault(); createPlaylist(); }}><input autoFocus maxLength={80} placeholder="Playlist name" aria-label="New playlist name" value={newPlaylistName} onChange={event => setNewPlaylistName(event.target.value)}/><button disabled={!newPlaylistName.trim()} type="submit">Create & add</button></form> : <button className="picker-new" onClick={() => setPlaylistCreating(true)}><Plus size={19}/> Make a new playlist</button>}
         </motion.div>
       </motion.div>}</AnimatePresence>
-      <audio ref={audio} preload="metadata" onCanPlay={() => { setStatus('ready'); if (shouldPlay.current && audio.current) { shouldPlay.current = false; audio.current.play().catch(() => setMessage('Ready to play. Press play to start.')); } }} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onTimeUpdate={() => setTime(Math.floor(audio.current?.currentTime || 0))} onDurationChange={() => setDuration(audio.current?.duration || current?.duration || 0)} onEnded={next} onError={() => { setStatus('error'); setMessage('This track could not be played. Try another one.'); }}/>
+      {actionTrack && <div className="track-action-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setActionTrack(null); }}><div className="track-action-sheet" role="dialog" aria-modal="true" aria-label={`Actions for ${actionTrack.title}`}><h3>{actionTrack.title}</h3><button onClick={() => { playNext(actionTrack); setActionTrack(null); }}>Play next</button><button onClick={() => { addQueue(actionTrack); setActionTrack(null); }}>Add to queue</button><button onClick={() => { setPickerTrack(actionTrack); setActionTrack(null); }}>Add to playlist</button><button onClick={() => setActionTrack(null)}>Cancel</button></div></div>}
+      <audio ref={audio} preload="metadata"/>
+      <audio ref={secondAudio} preload="metadata"/>
       <AnimatePresence>{message && <motion.div className="toast" role="status" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 10 }}><span>{message}</span><button onClick={() => setMessage('')} aria-label="Dismiss notification"><X size={17}/></button></motion.div>}</AnimatePresence>
     </div>
   );

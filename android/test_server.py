@@ -39,6 +39,71 @@ class ContractTests(unittest.TestCase):
             self.assertEqual(server.source_for(vid)[1], "m4a")
             extract.assert_called_once_with(vid)
 
+    def test_recommendations_with_fake_yt_dlp_are_bounded_deduplicated_and_cached(self):
+        seed = "seedseed123"
+        ids = [f"track{i:06d}" for i in range(12)]
+        queries = []
+
+        class FakeYDL:
+            def __init__(self, options):
+                self.options = options
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def extract_info(self, query, download=False):
+                queries.append(query)
+                self_test.assertTrue(self.options["extract_flat"])
+                self_test.assertTrue(self.options["skip_download"])
+                if "like Title" in query:
+                    return {"entries": [None, {"id": seed}, {"id": "bad/url"},
+                                        *({"id": vid, "title": vid, "channel": "Artist"} for vid in ids[:3])]}
+                return {"entries": [{"id": ids[1]}, *({"id": vid, "title": vid} for vid in ids[3:])]}
+
+        self_test = self
+        with patch.object(fake, "YoutubeDL", FakeYDL, create=True):
+            endpoint = f"/api/recommendations?seed={seed}&artist=Artist&title=Title"
+            code, _, data = self.call(endpoint)
+            tracks = json.loads(data)["tracks"]
+            self.assertEqual(code, 200)
+            self.assertEqual(len(tracks), 8)
+            self.assertEqual(len({track["id"] for track in tracks}), 8)
+            self.assertTrue(all(set(track) == {"id", "title", "artist", "duration", "thumbnail"} for track in tracks))
+            self.assertEqual(self.call(endpoint)[0], 200)
+            self.assertEqual(len(queries), 2)
+        self.assertEqual(queries, ["ytsearch14:Artist songs like Title", "ytsearch14:Artist similar songs"])
+
+    def test_recommendation_metadata_fallback_and_prefetch_security(self):
+        vid = "different12"
+        info = {"id": vid, "title": "Seed title", "channel": "Seed artist"}
+        with patch.object(server, "video_info", return_value=info) as video, \
+                patch.object(server, "recommend_tracks", return_value=[]) as recommend:
+            code, _, data = self.call("/api/recommendations?seed=" + vid)
+            self.assertEqual((code, json.loads(data)), (200, {"tracks": []}))
+            video.assert_called_once_with(vid)
+            recommend.assert_called_once_with(vid, "Seed artist", "Seed title", None)
+        self.assertEqual(self.call("/api/recommendations?seed=http%3A%2F%2Fevil.invalid")[0], 400)
+        self.assertEqual(self.call("/api/recommendations?seed=local-0123456789abcdef01234567")[0], 404)
+        with patch.object(server, "prefetch_first") as warm:
+            self.assertEqual(self.call("/api/prefetch/bad", "POST", b"")[0], 400)
+            self.assertEqual(self.call("/api/prefetch/" + vid, "POST", b"",
+                                       {"Origin": "https://evil.example"})[0], 403)
+            self.assertEqual(self.call("/api/prefetch/" + vid, "POST", b"")[0], 202)
+            warm.assert_called_once_with([{"id": vid}])
+
+    def test_saved_local_seed_excludes_its_original_youtube_id(self):
+        local_id = "local-0123456789abcdef01234567"
+        original = "original123"
+        local = {"id": local_id, "name": f"song - yt-{original}.m4a",
+                 "artist": "Band", "title": "Song"}
+        with patch.object(server, "library", return_value=[local]), \
+                patch.object(server, "recommend_tracks", return_value=[]) as recommend:
+            self.assertEqual(self.call("/api/recommendations?seed=" + local_id)[0], 200)
+            recommend.assert_called_once_with(local_id, "Band", "Song", original)
+
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
@@ -70,6 +135,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(code, 201)
         track = json.loads(data)["track"]
         self.assertTrue(track["id"].startswith("local-"))
+        self.assertIsNone(track["youtubeId"])
         code, headers, data = self.call("/api/local/" + track["id"], headers={"Range": "bytes=2-4"})
         self.assertEqual((code, data, headers["Content-Range"]), (206, b"cde", "bytes 2-4/6"))
         self.assertEqual(self.call("/api/local/" + track["id"], headers={"Range": "bytes=99-"})[0], 416)
@@ -117,9 +183,29 @@ class ContractTests(unittest.TestCase):
                 worker.join(5)
         self.assertEqual(response[0][0], 200)
         track = json.loads(response[0][2])["track"]
+        self.assertEqual(track["youtubeId"], vid)
+        with patch.object(server, "source_for", side_effect=AssertionError("existing audio must not resolve")), \
+                patch.object(server, "download_audio", side_effect=AssertionError("existing audio must not download")):
+            repeated = self.call("/api/save/" + vid, "POST", b'{"title":"Another title"}',
+                                 {"Content-Type": "application/json"})
+        self.assertEqual(repeated[0], 200)
+        self.assertEqual(json.loads(repeated[2])["track"], track)
+        local_tracks = json.loads(self.call("/api/local")[2])["tracks"]
+        self.assertEqual(next(item for item in local_tracks if item["id"] == track["id"])["youtubeId"], vid)
         self.assertEqual(json.loads(self.call("/api/save-status/" + vid)[2])["percent"], 100)
         status, _, data = self.call("/api/local/" + track["id"], headers={"Range": "bytes=0-3"})
         self.assertEqual((status, data), (206, b"aaaa"))
+
+    def test_library_maps_only_saved_filename_pattern_to_youtube_id(self):
+        with tempfile.TemporaryDirectory() as folder:
+            music = Path(folder)
+            vid = "dQw4w9WgXcQ"
+            for name in (f"Old title - yt-{vid}.webm", "Imported.mp3", "Almost - yt-short.mp3"):
+                (music / name).write_bytes(b"audio")
+            tracks = {track["title"]: server.public(track) for track in server.library(music)}
+            self.assertEqual(tracks["Old title"]["youtubeId"], vid)
+            self.assertIsNone(tracks["Imported"]["youtubeId"])
+            self.assertIsNone(tracks["Almost - yt-short"]["youtubeId"])
 
     def test_parallel_range_download_preserves_all_bytes(self):
         content = bytes(range(256)) * 2300

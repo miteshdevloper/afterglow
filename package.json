@@ -1,6 +1,6 @@
 {
   "name": "afterglow",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "main": "desktop/main.js",
@@ -9,7 +9,7 @@
     "build": "vite build",
     "start": "node server/index.js",
     "check": "tsc --noEmit",
-    "test": "node --test server/index.test.js",
+    "test": "node --test server/index.test.js tests/dj-engine.test.mjs",
     "desktop": "npm run build && electron .",
     "desktop:build": "npm run build && powershell -NoProfile -ExecutionPolicy Bypass -File desktop/download-yt-dlp.ps1 && electron-builder --win portable --x64 && node desktop/verify-package.mjs"
   },
