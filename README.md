@@ -1,0 +1,45 @@
+# After Glow
+
+A personal YouTube music browser. Search videos without an API key, stream their audio without downloading a full track first, build a queue, save favorites, import local audio, customize the appearance, and download only when you choose to.
+
+## Requirements
+
+- Node.js 20+
+- `yt-dlp` on your PATH (run `yt-dlp --version` to check). Keep it updated as YouTube changes.
+
+## Run
+
+```sh
+npm install
+npm run dev
+```
+
+Open **http://127.0.0.1:4173**. To run the optimized build: `npm run build` then `NODE_ENV=production npm start` (on PowerShell: `$env:NODE_ENV='production'; npm start`).
+
+The app binds to localhost, not your public network. Search and stream URL resolution run through `yt-dlp`; audio bytes stream through the local server with HTTP range support. Playback does **not** download a track into a server cache. Clicking Download saves the selected track to your durable local library in the source audio format (usually `.m4a`, sometimes `.webm`), which then appears in Local music.
+
+**Local library:** The source of truth is `%USERPROFILE%\Music\after glow audio` on Windows (or `~/Music/after glow audio` elsewhere), **outside the app/project directory**. To choose another durable location, set `AFTER_GLOW_AUDIO_DIR` before starting the server (PowerShell: `$env:AFTER_GLOW_AUDIO_DIR='D:\Music\after glow audio'; npm run dev`). Keep the same override on subsequent starts. Copy MP3, M4A, WAV, FLAC, OGG, AAC, OPUS or WEBM files into this directory (subfolders work), then open Local music or press Refresh folder. The app checks for folder changes every 10 seconds while that view is open. Import and Download write to this directory; local playback and the library API read from it. Removing a local track in the app asks for confirmation because it **deletes the canonical file from disk**. Local music can be played offline.
+
+**Existing libraries and updates:** On startup, the server copies files (including subfolders) from the old project-local `after glow audio/` directory into the canonical directory. It **never moves or deletes the old files**, and it never replaces a destination file. Differing files with the same name are retained with `-legacy-1`, `-legacy-2`, etc. before the extension; repeated starts do not make duplicate copies. The old directory remains for manual inspection/backup and is no longer used for playback or new saves. App updates/reinstalls should replace app code only: do not remove the user data directory or change `AFTER_GLOW_AUDIO_DIR` without moving your library. If an old server process is still running, stop it and start the updated server when convenient; that process keeps writing to its old directory until restarted, and the next startup copies those files too.
+
+Favorites, queue and appearance preferences persist in browser storage. Playlists persist separately at `%APPDATA%\After Glow\playlists.json` on Windows; set `AFTER_GLOW_PLAYLISTS_FILE` to use another durable path. They contain track references and metadata, **not audio files**: removing a playlist never deletes downloaded music. Playlists can mix YouTube tracks and local songs; if a local file is deleted or moved, its old playlist reference will no longer play. Keep the playlist data file when updating or reinstalling. Only download media you have permission to keep.
+
+## Desktop app
+
+See [desktop/BUILD.md](desktop/BUILD.md) for the Windows portable build and its persistent music and playlist locations.
+
+## Android app
+
+See [android/README.md](android/README.md) for the standalone Android build. Imported and saved local audio works offline. Live YouTube search, streaming and download have been tested in an Android emulator; physical-phone playback has not yet been tested.
+
+## Mobile and visuals
+
+The mobile layout has a five-item bottom navigation, compact player and animated full-screen now-playing view. The Blob / Artwork switch changes the visualizer; bass, mids and highs respond separately to the decoded music via Web Audio. Customize includes a visual-intensity slider, three backdrop styles, four preset accents and an optional artwork-derived accent for YouTube tracks. If artwork is unavailable the chosen preset is used. System reduced-motion preferences and the ambient-motion switch disable nonessential motion and audio-reactive animation.
+
+Local music and playlists can be browsed as cover grids or lists. Local collections support text filtering and sorting by recently added, title or artist. Use the playlist button on any track to add it to an existing or new mix.
+
+**Fullscreen listening:** Select the maximize icon on either visual stage. The visual fills the screen, with unobtrusive transport controls and a Minimize button; Escape also exits. It uses browser fullscreen when supported and falls back to a full-viewport overlay.
+
+## Update safety
+
+Downloaded and imported music never belongs in `dist/`, `node_modules/` or an installer-managed app directory. Preserve `%USERPROFILE%\Music\after glow audio` (or the configured `AFTER_GLOW_AUDIO_DIR`) when updating the app. The project-local `after glow audio/` is retained as a migration backup only; the new canonical folder is the source of truth. Run `npm test` to verify non-destructive migration and upgrade behavior.

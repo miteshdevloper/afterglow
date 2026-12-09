@@ -1,0 +1,39 @@
+node_modules/
+dist/
+.cache/
+.env
+.env.*
+!.env.example
+# Audio and user data must never be committed or shipped as app resources.
+after glow audio/
+*.mp3
+*.m4a
+*.aac
+*.ogg
+*.opus
+*.wav
+*.flac
+*.webm
+*.mp4
+playlists.json
+*.sqlite
+# Native build outputs and local signing credentials.
+desktop/release/
+release/
+android/.gradle/
+android/local.properties
+android/**/build/
+android/app/src/main/assets/web/
+android/.idea/
+android/.cxx/
+__pycache__/
+*.pyc
+*.apk
+*.aab
+*.exe
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+*.log

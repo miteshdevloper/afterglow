@@ -1,0 +1,61 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+android {
+    namespace 'com.afterglow.mobile'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.afterglow.mobile'
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    sourceSets {
+        main.assets.srcDirs += ['src/main/assets']
+        main.jniLibs.srcDirs += ["$buildDir/generated/quickjs/jniLibs"]
+    }
+    packaging {
+        jniLibs.useLegacyPackaging = true
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = '3.12'
+        pip {
+            install 'yt-dlp==2026.11.23'
+            install 'yt-dlp-ejs==0.8.0'
+        }
+    }
+}
+
+// The executable is packaged as libqjs.so so Android extracts it into the
+// executable nativeLibraryDir (app-private files cannot be executed on API 29+).
+tasks.register('buildQuickJs', Exec) {
+    workingDir file('..')
+    commandLine 'python', 'build-quickjs.py'
+}
+tasks.named('preBuild').configure { dependsOn 'buildQuickJs' }
+
+// Always bundle the current UI, never an accidentally stale dist from another build.
+tasks.register('bundleWeb', Exec) {
+    workingDir file('../..')
+    commandLine 'cmd', '/c', 'npm run build'
+    doLast {
+        def target = file('src/main/assets/web')
+        delete target
+        copy {
+            from file('../../dist')
+            into target
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn 'bundleWeb' }

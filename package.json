@@ -1,0 +1,64 @@
+{
+  "name": "afterglow",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "desktop/main.js",
+  "scripts": {
+    "dev": "node server/index.js",
+    "build": "vite build",
+    "start": "node server/index.js",
+    "check": "tsc --noEmit",
+    "test": "node --test server/index.test.js",
+    "desktop": "npm run build && electron .",
+    "desktop:build": "npm run build && powershell -NoProfile -ExecutionPolicy Bypass -File desktop/download-yt-dlp.ps1 && electron-builder --win portable --x64 && node desktop/verify-package.mjs"
+  },
+  "build": {
+    "appId": "com.afterglow.desktop",
+    "productName": "After Glow",
+    "asar": false,
+    "directories": {
+      "output": "desktop/release"
+    },
+    "files": [
+      "package.json",
+      "desktop/main.js",
+      "server/index.js",
+      "dist/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "desktop/vendor/yt-dlp.exe",
+        "to": "bin/yt-dlp.exe"
+      }
+    ],
+    "win": {
+      "icon": "desktop/icon.ico",
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "artifactName": "After-Glow-${version}-portable.${ext}"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "framer-motion": "^12.23.0",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "typescript": "^5.7.3",
+    "vite": "^8.4.2"
+  }
+}
