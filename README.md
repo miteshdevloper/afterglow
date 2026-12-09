@@ -32,6 +32,8 @@ See [desktop/BUILD.md](desktop/BUILD.md) for the Windows portable build and its 
 
 See [android/README.md](android/README.md) for the standalone Android build. Imported and saved local audio works offline. Live YouTube search, streaming and download have been tested in an Android emulator; physical-phone playback has not yet been tested.
 
+Version 1.0.1 targets mobile responsiveness: the bundled UI is extracted only when the APK changes, the library is scanned when you open it instead of every ten seconds, the visualizer updates one visible stage at a lower rate, large blur filters are dropped on small screens, and the Local page no longer overflows horizontally. Audio resolution is cached and prefetched for the top result, downloads run in parallel ranged chunks, and the app shows a live percentage with a progress bar while a track is downloading.
+
 ## Mobile and visuals
 
 The mobile layout has a five-item bottom navigation, compact player and animated full-screen now-playing view. The Blob / Artwork switch changes the visualizer; bass, mids and highs respond separately to the decoded music via Web Audio. Customize includes a visual-intensity slider, three backdrop styles, four preset accents and an optional artwork-derived accent for YouTube tracks. If artwork is unavailable the chosen preset is used. System reduced-motion preferences and the ambient-motion switch disable nonessential motion and audio-reactive animation.

@@ -85,6 +85,15 @@
   .toast{bottom:calc(144px + env(safe-area-inset-bottom, 0px));right:12px}
 }
 @media(max-width:440px){.hero{height:auto;min-height:0}.hero-copy{width:100%;padding:8px 21px 22px}.hero-reactive{height:250px}.mobile-reactive{height:min(44vh,330px)}.player-meta strong{max-width:none}}
+/* Save status stays visible even when the listener changes tracks or pages. */
+.download-progress{min-width:0;padding:13px 16px;border:1px solid color-mix(in srgb,var(--accent) 45%,#49404a);border-radius:13px;background:#29212beb;color:#f7ecf1;box-shadow:0 12px 35px #0008;backdrop-filter:blur(14px)}
+.download-progress-floating{position:fixed;z-index:29;bottom:108px;right:22px;width:min(390px,calc(100vw - 32px))}
+.download-progress-heading,.download-progress-heading>span{display:flex;align-items:center;gap:9px}.download-progress-heading{justify-content:space-between;font-size:12px}.download-progress-heading>span{min-width:0}.download-progress-heading svg,.download-progress-heading b{color:var(--accent);flex:none}.download-progress-heading strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.download-progress-heading b{font-size:12px}.download-progress-track{font-size:11px;color:#c7bbc5;margin:7px 0 11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.download-progress-rail{height:7px;background:#514651;border-radius:20px;overflow:hidden}.download-progress-rail span{display:block;height:100%;background:var(--accent);border-radius:inherit;transition:width .3s ease}.download-progress-rail.indeterminate span{width:35%;animation:download-indeterminate 1.4s ease-in-out infinite}.download-complete .download-progress-rail span{width:100%!important}.download-error .download-progress-rail span{background:#f18b96;animation:none}
+.app-shell:has(.download-progress-floating) .toast{bottom:225px}
+@keyframes download-indeterminate{from{transform:translateX(-110%)}to{transform:translateX(310%)}}
+@media(max-width:700px){.download-progress-floating{bottom:calc(142px + env(safe-area-inset-bottom,0px));left:12px;right:12px;width:auto}.download-progress-modal{width:100%;margin:0 0 8px;flex:none}.app-shell:has(.download-progress-floating) .toast{bottom:calc(250px + env(safe-area-inset-bottom,0px))}}
+@media(prefers-reduced-motion:reduce){.download-progress-rail.indeterminate span{animation:none;width:100%;opacity:.55}}
 @media(prefers-reduced-motion:reduce){.visual-blob,.reactive-rings span,.reactive-halo,.visual-art{animation:none!important;transition:none!important}.reactive-stage{--beat:0!important}}
 .calm-mode .visual-blob,.calm-mode .reactive-rings span,.calm-mode .reactive-halo,.calm-mode .visual-art{animation:none!important;transition:none!important}
 .folder-location{display:flex;align-items:center;gap:9px;color:#a9a1aa;font-size:11px;margin:0 0 13px;padding:9px 12px;border:1px solid #49404a;border-radius:9px;background:#1c1a20;min-width:0}.folder-location svg{flex:none;color:var(--accent)}.folder-location span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}.folder-location button{flex:none;background:#42313b;border-radius:6px;color:#f1d6dc;font-size:10px;font-weight:700;padding:7px 9px}.folder-location button:hover{background:#614451}
@@ -130,6 +139,7 @@
   .cover-play{opacity:1;transform:none}
   .cover-actions button{width:38px;height:38px}
   .playlist-card-info>button:last-child{width:42px;height:42px}
+  .content-grid{grid-template-columns:minmax(0,1fr)}.library-column{min-width:0}
   .library-tools{flex-wrap:wrap}.library-tools>label{flex-basis:100%}.library-tools select{flex:1;max-width:none}.liked-tools{flex-wrap:nowrap}
   .mobile-reactive-shell{width:100%;height:min(46vh,390px);min-height:220px;flex:none;border-radius:20px;overflow:hidden}
   .mobile-reactive-shell .mobile-reactive{height:100%;min-height:0}
@@ -145,4 +155,17 @@
 .fullscreen-listening{position:fixed;inset:0;z-index:72;background:#151018;color:#fff;display:grid;place-items:center;overflow:hidden;isolation:isolate}.fullscreen-reactive{position:absolute;inset:0;background:radial-gradient(circle at 50% 50%,color-mix(in srgb,var(--accent) 13%,#241b2a),#101015 75%)}.fullscreen-reactive .reactive-rings span{width:min(64vh,64vw,730px)}.fullscreen-reactive .reactive-rings span:nth-child(2){width:min(50vh,50vw,600px)}.fullscreen-reactive .reactive-rings span:nth-child(3){width:min(78vh,78vw,840px)}.fullscreen-reactive .visual-blob-wrap,.fullscreen-reactive .visual-art-wrap{width:min(61vh,61vw,680px)}.fullscreen-reactive .visual-modes{bottom:calc(110px + env(safe-area-inset-bottom,0px));right:clamp(14px,3vw,44px)}.fullscreen-reactive .visual-chrome{display:none}
 .fullscreen-toolbar{position:absolute;left:clamp(16px,4vw,55px);right:clamp(16px,4vw,55px);top:calc(18px + env(safe-area-inset-top,0px));display:flex;justify-content:space-between;align-items:center;color:#ded0da;z-index:4;font-size:10px;letter-spacing:1.6px;font-weight:800}.fullscreen-toolbar span{display:flex;gap:10px;align-items:center}.fullscreen-toolbar i{width:4px;height:4px;border-radius:50%;background:var(--accent)}.fullscreen-toolbar button{display:flex;align-items:center;gap:9px;padding:10px 14px;color:#fff;background:#ffffff16;border:1px solid #ffffff32;border-radius:9px;font-size:11px;font-weight:700;letter-spacing:0}.fullscreen-toolbar button:hover{background:var(--accent);color:var(--accent-ink)}.fullscreen-playback{position:absolute;bottom:calc(18px + env(safe-area-inset-bottom,0px));left:clamp(16px,4vw,55px);right:clamp(16px,4vw,55px);display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:18px;z-index:4;min-height:70px;border-top:1px solid #ffffff27;padding-top:13px}.fullscreen-track{min-width:0;display:flex;flex-direction:column;gap:5px}.fullscreen-track strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px}.fullscreen-track span{font-size:11px;color:#b9adb9}.fullscreen-controls{display:flex;align-items:center;gap:18px}.fullscreen-controls button{width:42px;height:42px;display:grid;place-items:center;border-radius:50%;background:#ffffff12;color:#fff}.fullscreen-controls button:hover{background:#ffffff35}.fullscreen-controls button.fullscreen-play{width:54px;height:54px;color:var(--accent-ink);background:var(--accent)}.fullscreen-time{justify-self:end;color:#b9adb9;font-size:11px}
 @media(max-width:700px){.visual-chrome-right{max-width:45%}.visual-track-name{display:none}.visual-modes button{min-width:63px;padding:8px 6px;font-size:9px}.visual-modes button svg{width:13px}.fullscreen-reactive .visual-blob-wrap,.fullscreen-reactive .visual-art-wrap{width:min(83vw,58vh)}.fullscreen-reactive .visual-modes{bottom:calc(108px + env(safe-area-inset-bottom,0px));right:15px}.fullscreen-playback{grid-template-columns:1fr auto;gap:8px}.fullscreen-track strong{font-size:12px}.fullscreen-time{display:none}.fullscreen-controls{gap:4px}.fullscreen-controls button{width:37px;height:37px}.fullscreen-controls button.fullscreen-play{width:48px;height:48px}.fullscreen-toolbar>span{font-size:9px}.fullscreen-toolbar button{padding:9px}}
+/* Keep the visual modes on mobile, but avoid large blurred surfaces and
+   per-beat shape repaints on the smaller GPU. Transforms remain reactive. */
+@media(max-width:700px){
+  .hero-ambient{display:none}
+  .player-bar{background:#28212a;backdrop-filter:none}
+  .visual-modes{background:#211c25;backdrop-filter:none}
+  .visual-maximize{backdrop-filter:none}
+  .playlist-picker-backdrop{backdrop-filter:none}
+  .reactive-halo{filter:none}
+  .visual-blob-wrap,.visual-art-wrap{filter:none}
+  .visual-blob{border-radius:46% 54% 59% 41% / 42% 44% 56% 58%;transition:transform 85ms linear}
+  .blob-reflection,.blob-core,.blob-sheen{filter:none}
+}
 @media(max-width:360px){.visual-modes button{min-width:56px}.visual-modes button svg{display:none}.fullscreen-reactive .visual-modes button svg{display:block}}

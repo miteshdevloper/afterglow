@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { Disc3, Maximize2, Music2, Waves } from 'lucide-react';
 
@@ -13,7 +14,7 @@ type Props = {
   className?: string;
 };
 
-export default function ReactiveVisual({ thumbnail, title, playing, mode, onModeChange, onMaximize, className = '' }: Props) {
+function ReactiveVisual({ thumbnail, title, playing, mode, onModeChange, onMaximize, className = '' }: Props) {
   const reduced = useReducedMotion();
   return (
     <div className={`reactive-stage ${className}`} data-reactive-visual data-mode={mode} data-playing={playing}>
@@ -21,7 +22,7 @@ export default function ReactiveVisual({ thumbnail, title, playing, mode, onMode
       <div className="reactive-rings" aria-hidden="true"><span/><span/><span/></div>
       <AnimatePresence mode="sync" initial={false}>
         {mode === 'blob' ? (
-          <motion.div key="blob" className="visual-blob-wrap" initial={reduced ? false : { opacity: 0, scale: .8, clipPath: 'circle(8% at 50% 50%)' }} animate={{ opacity: 1, scale: 1, clipPath: 'circle(75% at 50% 50%)' }} exit={reduced ? undefined : { opacity: 0, scale: 1.12, clipPath: 'circle(8% at 50% 50%)' }} transition={{ duration: .55, ease: [.22, 1, .36, 1] }} aria-hidden="true">
+          <motion.div key="blob" className="visual-blob-wrap" initial={reduced ? false : { opacity: 0, scale: .8 }} animate={{ opacity: 1, scale: 1 }} exit={reduced ? undefined : { opacity: 0, scale: 1.12 }} transition={{ duration: .55, ease: [.22, 1, .36, 1] }} aria-hidden="true">
             <div className="visual-blob">
               <div className="blob-reflection"/>
               <div className="blob-core"/>
@@ -30,7 +31,7 @@ export default function ReactiveVisual({ thumbnail, title, playing, mode, onMode
             </div>
           </motion.div>
         ) : (
-          <motion.div key="art" className="visual-art-wrap" initial={reduced ? false : { opacity: 0, scale: .8, clipPath: 'circle(8% at 50% 50%)' }} animate={{ opacity: 1, scale: 1, clipPath: 'circle(75% at 50% 50%)' }} exit={reduced ? undefined : { opacity: 0, scale: 1.12, clipPath: 'circle(8% at 50% 50%)' }} transition={{ duration: .55, ease: [.22, 1, .36, 1] }} aria-hidden="true">
+          <motion.div key="art" className="visual-art-wrap" initial={reduced ? false : { opacity: 0, scale: .8 }} animate={{ opacity: 1, scale: 1 }} exit={reduced ? undefined : { opacity: 0, scale: 1.12 }} transition={{ duration: .55, ease: [.22, 1, .36, 1] }} aria-hidden="true">
             <div className="visual-art">{thumbnail ? <img src={thumbnail} alt="" /> : <Music2 size={70}/>}</div>
             <span className="visual-art-orbit"/>
           </motion.div>
@@ -44,3 +45,5 @@ export default function ReactiveVisual({ thumbnail, title, playing, mode, onMode
     </div>
   );
 }
+
+export default memo(ReactiveVisual);

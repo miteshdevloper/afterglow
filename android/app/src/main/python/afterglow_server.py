@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -29,6 +30,9 @@ _server = None
 _cache = {}
 _lock = threading.RLock()
 _quickjs_path = None
+_resolving = {}
+_resolver_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="AfterGlowAudio")
+_progress = {}
 
 
 def ydl_options(**options):
@@ -37,7 +41,7 @@ def ydl_options(**options):
     return options
 
 
-def start(web_dir, music_dir, data_dir, quickjs_path=None):
+def start(web_dir, music_dir, data_dir, quickjs_path=None, port=41739):
     global _server, _quickjs_path
     with _lock:
         if _server is not None:
@@ -51,7 +55,9 @@ def start(web_dir, music_dir, data_dir, quickjs_path=None):
         handler = type("AfterGlowHandler", (Handler,), {
             "web": web, "music": music, "playlists_path": data / "playlists.json"
         })
-        _server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        # A stable loopback origin keeps WebView localStorage (likes, queue and
+        # appearance) across launches. An ephemeral port silently loses it.
+        _server = ThreadingHTTPServer(("127.0.0.1", port), handler)
         _server.daemon_threads = True
         threading.Thread(target=_server.serve_forever, daemon=True, name="AfterGlowHTTP").start()
         return _server.server_port
@@ -71,11 +77,8 @@ def song(entry):
             "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"}
 
 
-def source_for(vid, refresh=False):
-    with _lock:
-        cached = _cache.get(vid)
-        if not refresh and cached and cached[2] > time.time() + 60:
-            return cached[:2]
+def _resolve_source(vid):
+    """Resolve one source once, even when prefetch and playback overlap."""
     info = video_info(vid)
     formats = [f for f in info.get("formats", []) if f.get("url", "").startswith("https://")
                and f.get("acodec") not in (None, "none")
@@ -99,11 +102,129 @@ def source_for(vid, refresh=False):
     return url, ext
 
 
+def source_for(vid, refresh=False):
+    with _lock:
+        cached = _cache.get(vid)
+        if not refresh and cached and cached[2] > time.time() + 60:
+            return cached[:2]
+        future = _resolving.get(vid)
+        if future is None or (refresh and future.done()):
+            future = _resolver_pool.submit(_resolve_source, vid)
+            _resolving[vid] = future
+    try:
+        return future.result(timeout=65)
+    finally:
+        with _lock:
+            if _resolving.get(vid) is future and future.done():
+                _resolving.pop(vid, None)
+
+
+def prefetch_first(entries):
+    # Warm just one likely selection. A second worker remains free if the
+    # listener selects another result; warming the whole page wastes bandwidth.
+    for entry in entries:
+        vid = entry.get("id", "") if entry else ""
+        if VIDEO.fullmatch(vid):
+            with _lock:
+                cached = _cache.get(vid)
+                if not cached or cached[2] <= time.time() + 60:
+                    if vid not in _resolving:
+                        _resolving[vid] = _resolver_pool.submit(_resolve_source, vid)
+                        _resolving[vid].add_done_callback(lambda _, key=vid: forget_resolution(key))
+            break
+
+
+def forget_resolution(vid):
+    with _lock:
+        if vid in _resolving and _resolving[vid].done():
+            _resolving.pop(vid, None)
+
+
+def set_progress(vid, phase, downloaded=0, total=None):
+    with _lock:
+        _progress[vid] = {
+            "phase": phase, "downloaded": downloaded, "total": total,
+            "percent": round(downloaded * 100 / total) if total and phase == "downloading" else
+                       100 if phase == "complete" else None,
+        }
+
+
 def upstream(url, range_header=None):
     headers = {"User-Agent": "Mozilla/5.0"}
     if range_header:
         headers["Range"] = range_header
     return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30)
+
+
+def download_audio(url, temporary, vid):
+    """Download ranged audio concurrently where supported, otherwise stream once."""
+    with upstream(url, "bytes=0-0") as probe:
+        match = re.fullmatch(r"bytes 0-0/(\d+)", probe.headers.get("Content-Range", ""))
+        size = int(match.group(1)) if getattr(probe, "status", None) == 206 and match else None
+    if size is not None and size > MAX_SAVE:
+        raise ValueError("Audio exceeds 1 GB limit.")
+    if size is not None and size > 256 * 1024:
+        chunk_size = 256 * 1024
+        parts = [(offset, min(offset + chunk_size - 1, size - 1))
+                 for offset in range(0, size, chunk_size)]
+        completed = 0
+        set_progress(vid, "downloading", 0, size)
+        with temporary.open("wb") as output:
+            output.truncate(size)
+
+        def fetch_part(part):
+            nonlocal completed
+            begin, end = part
+            last_error = None
+            for _ in range(2):
+                try:
+                    with upstream(url, f"bytes={begin}-{end}") as response:
+                        if response.status != 206 or response.headers.get("Content-Range") != f"bytes {begin}-{end}/{size}":
+                            raise OSError("Audio server did not honor the requested range.")
+                        data = response.read(end - begin + 2)
+                    if len(data) != end - begin + 1:
+                        raise OSError("Audio download was incomplete.")
+                    with temporary.open("r+b") as output:
+                        output.seek(begin)
+                        output.write(data)
+                    with _lock:
+                        completed += len(data)
+                        set_progress(vid, "downloading", completed, size)
+                    return
+                except (OSError, urllib.error.URLError) as error:
+                    last_error = error
+            raise last_error
+
+        with ThreadPoolExecutor(max_workers=min(4, len(parts))) as pool:
+            list(pool.map(fetch_part, parts))
+        with temporary.open("r+b") as output:
+            output.flush()
+            os.fsync(output.fileno())
+        return size
+
+    # Some audio servers do not support byte ranges; streaming still works.
+    with temporary.open("wb") as output:
+        with upstream(url) as response:
+            expected = response.headers.get("Content-Length")
+            expected = int(expected) if expected and expected.isdecimal() else None
+            if expected is not None and expected > MAX_SAVE:
+                raise ValueError("Audio exceeds 1 GB limit.")
+            downloaded = 0
+            set_progress(vid, "downloading", 0, expected)
+            while True:
+                chunk = response.read(65536)
+                if not chunk:
+                    break
+                downloaded += len(chunk)
+                if downloaded > MAX_SAVE:
+                    raise ValueError("Audio exceeds 1 GB limit.")
+                output.write(chunk)
+                set_progress(vid, "downloading", downloaded, expected)
+        if downloaded == 0 or (expected is not None and downloaded != expected):
+            raise OSError("Audio download was incomplete.")
+        output.flush()
+        os.fsync(output.fileno())
+    return downloaded
 
 
 def library(music):
@@ -208,14 +329,24 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/local":
                 self.json_response(200, {"tracks": [public(t) for t in library(self.music)],
                                          "folder": str(self.music)})
+            elif path.startswith("/api/save-status/"):
+                vid = path.removeprefix("/api/save-status/")
+                if not VIDEO.fullmatch(vid):
+                    return self.error(400, "Invalid video ID.")
+                with _lock:
+                    state = _progress.get(vid)
+                if state is None:
+                    return self.error(404, "No download started.")
+                self.json_response(200, state)
             elif path == "/api/search":
                 text = (query.get("q", [""])[0].strip())[:100]
                 if len(text) < 2:
                     return self.error(400, "Enter at least two characters.")
                 with yt_dlp.YoutubeDL(ydl_options(quiet=True, no_warnings=True, extract_flat=True,
-                                                  skip_download=True)) as ydl:
+                                                   skip_download=True)) as ydl:
                     entries = ydl.extract_info(f"ytsearch18:{text}", download=False).get("entries", [])
                 self.json_response(200, {"tracks": [song(e) for e in entries if e and VIDEO.fullmatch(e.get("id", ""))]})
+                prefetch_first(entries)
             elif path.startswith("/api/track/"):
                 vid = path.removeprefix("/api/track/")
                 if not VIDEO.fullmatch(vid):
@@ -348,6 +479,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
 
     def do_POST(self):
+        saving_vid = None
         try:
             path, _ = self.request_path()
             self.require_same_origin()
@@ -390,53 +522,69 @@ class Handler(BaseHTTPRequestHandler):
                 request = json.loads(self.body())
                 title = request.get("title", "track") if isinstance(request, dict) else "track"
                 name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(title)).rstrip(". ")[:90] or "track"
+                with _lock:
+                    if _progress.get(vid, {}).get("phase") in ("resolving", "downloading", "saving"):
+                        return self.error(409, "This track is already downloading.")
+                    set_progress(vid, "resolving")
+                    saving_vid = vid
                 url, ext = source_for(vid)
                 with _lock:
                     existing = next((t for t in library(self.music) if t["name"].endswith(f"-{vid}.{ext}")), None)
                     if existing:
+                        size = existing["file"].stat().st_size
+                        set_progress(vid, "complete", size, size)
                         return self.json_response(200, {"track": public(existing)})
                 dest = self.music / f"{name} - yt-{vid}.{ext}"
                 fd, tmp_name = tempfile.mkstemp(prefix=".upload-", dir=self.music)
                 temporary = Path(tmp_name)
                 try:
-                    with os.fdopen(fd, "wb") as output:
-                        try:
-                            response = upstream(url)
-                        except urllib.error.HTTPError as exc:
-                            if exc.code not in (403, 410):
-                                raise
-                            url, _ = source_for(vid, refresh=True)
-                            response = upstream(url)
-                        with response:
-                            total = 0
-                            while True:
-                                chunk = response.read(65536)
-                                if not chunk:
-                                    break
-                                total += len(chunk)
-                                if total > MAX_SAVE:
-                                    raise ValueError("Audio exceeds 1 GB limit.")
-                                output.write(chunk)
-                        if total == 0:
-                            raise ValueError("Audio source was empty.")
-                        output.flush()
-                        os.fsync(output.fileno())
+                    os.close(fd)
+                    try:
+                        total = download_audio(url, temporary, vid)
+                    except urllib.error.HTTPError as exc:
+                        if exc.code not in (403, 410):
+                            raise
+                        url, _ = source_for(vid, refresh=True)
+                        total = download_audio(url, temporary, vid)
+                    set_progress(vid, "saving", total, total)
                     with _lock:
                         if not dest.exists():
-                            with dest.open("xb") as target, temporary.open("rb") as source:
-                                shutil.copyfileobj(source, target)
+                            try:
+                                os.link(temporary, dest)
+                            except OSError:
+                                # Android's emulated external storage may not support
+                                # hard links. Exclusive creation still protects files.
+                                created = False
+                                try:
+                                    with dest.open("xb") as target:
+                                        created = True
+                                        with temporary.open("rb") as source:
+                                            shutil.copyfileobj(source, target)
+                                except BaseException:
+                                    if created:
+                                        dest.unlink(missing_ok=True)
+                                    raise
+                    set_progress(vid, "complete", total, total)
                     self.json_response(200, {"track": public(next(t for t in library(self.music) if t["file"] == dest))})
                 finally:
                     temporary.unlink(missing_ok=True)
             else:
                 self.error(404, "Unknown endpoint.")
         except PermissionError as exc:
+            if saving_vid is not None:
+                set_progress(saving_vid, "error")
             self.error(403, exc)
         except (yt_dlp.utils.DownloadError, urllib.error.URLError) as exc:
+            if saving_vid is not None:
+                set_progress(saving_vid, "error")
             self.error(502, str(exc))
         except (ValueError, json.JSONDecodeError) as exc:
+            if saving_vid is not None:
+                set_progress(saving_vid, "error")
             self.error(400, str(exc))
         except (OSError, KeyError, StopIteration) as exc:
+            if saving_vid is not None:
+                set_progress(saving_vid, "error")
             self.error(500, str(exc))
 
     def do_DELETE(self):

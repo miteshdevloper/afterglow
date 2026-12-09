@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
 import android.webkit.CookieManager;
@@ -20,6 +21,7 @@ import com.chaquo.python.Python;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
@@ -40,16 +42,19 @@ public class MainActivity extends Activity {
         setContentView(loading);
         Executors.newSingleThreadExecutor().execute(() -> {
             try {
+                long started = SystemClock.elapsedRealtime();
                 File webDir = new File(getFilesDir(), "web");
-                // Assets are replaced on app update; the music library is never touched here.
                 installAssets(webDir);
+                long assetsReady = SystemClock.elapsedRealtime();
                 File audio = getExternalFilesDir("Music");
                 if (audio == null) audio = new File(getFilesDir(), "Music");
                 if (!audio.exists() && !audio.mkdirs()) throw new IllegalStateException("Cannot create music directory");
-                 int port = Python.getInstance().getModule("afterglow_server")
+                int port = Python.getInstance().getModule("afterglow_server")
                     .callAttr("start", webDir.getAbsolutePath(), audio.getAbsolutePath(),
                         getFilesDir().getAbsolutePath(),
                         new File(getApplicationInfo().nativeLibraryDir, "libqjs.so").getAbsolutePath()).toInt();
+                Log.i("AfterGlow", "Startup assets=" + (assetsReady - started)
+                    + "ms backend=" + (SystemClock.elapsedRealtime() - assetsReady) + "ms");
                 origin = "http://127.0.0.1:" + port;
                 runOnUiThread(this::showWeb);
             } catch (Exception error) {
@@ -60,9 +65,49 @@ public class MainActivity extends Activity {
     }
 
     private void installAssets(File directory) throws Exception {
+        // The UI changes only when the APK changes. Do not extract it on every
+        // launch: on slower phones repeated unpacking makes startup noticeably lag.
+        // These paths are app resources only; never touch Music or playlists here.
+        File staging = new File(getFilesDir(), ".web-staging");
+        File previous = new File(getFilesDir(), ".web-previous");
+        if (!directory.exists() && previous.exists() && !previous.renameTo(directory))
+            throw new IllegalStateException("Cannot restore the previous UI");
+        String revision = Long.toString(getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime);
+        File marker = new File(directory, ".afterglow-build");
+        if (directory.isDirectory() && marker.isFile()) {
+            try (InputStream input = new java.io.FileInputStream(marker)) {
+                byte[] bytes = new byte[32];
+                int length = input.read(bytes);
+                if (length > 0 && revision.equals(new String(bytes, 0, length, StandardCharsets.UTF_8))) return;
+            }
+        }
         String[] entries = getAssets().list("web");
         if (entries == null || entries.length == 0) throw new IllegalStateException("No bundled web UI; run the Android build script");
-        copyAsset("web", directory);
+        deleteTree(staging);
+        if (!staging.mkdirs()) throw new IllegalStateException("Cannot create UI staging directory");
+        copyAsset("web", staging);
+        try (FileOutputStream output = new FileOutputStream(new File(staging, ".afterglow-build"))) {
+            output.write(revision.getBytes(StandardCharsets.UTF_8));
+        }
+        deleteTree(previous);
+        if (directory.exists() && !directory.renameTo(previous))
+            throw new IllegalStateException("Cannot back up the previous UI");
+        if (!staging.renameTo(directory)) {
+            if (previous.exists() && !previous.renameTo(directory))
+                throw new IllegalStateException("Cannot restore the previous UI");
+            throw new IllegalStateException("Cannot install the new UI");
+        }
+        deleteTree(previous);
+    }
+
+    private void deleteTree(File file) throws Exception {
+        if (!file.exists()) return;
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children == null) throw new IllegalStateException("Cannot inspect " + file);
+            for (File child : children) deleteTree(child);
+        }
+        if (!file.delete()) throw new IllegalStateException("Cannot remove " + file);
     }
 
     private void copyAsset(String source, File destination) throws Exception {

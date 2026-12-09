@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   ArrowDownToLine, ArrowLeft, ArrowRight, ChevronDown, Disc3, FolderOpen, Grid2X2,
@@ -16,6 +16,31 @@ type Playlist = { id: string; name: string; tracks: Track[] };
 type View = 'discover' | 'liked' | 'queue' | 'local' | 'playlists';
 type BackgroundStyle = 'aura' | 'noir' | 'horizon';
 type SortMode = 'title' | 'artist' | 'recent';
+type SavePhase = 'preparing' | 'resolving' | 'downloading' | 'saving' | 'complete' | 'error' | 'fallback';
+type SaveProgress = { id: string; title: string; phase: SavePhase; downloaded: number; total: number | null; percent: number | null; error?: string };
+type SaveStatus = { phase: SavePhase; downloaded?: number; total?: number | null; percent?: number | null };
+const formatMB = (bytes: number) => `${(bytes / 1_000_000).toFixed(1)} MB`;
+function DownloadProgress({ progress, className = '' }: { progress: SaveProgress; className?: string }) {
+  const { phase, percent, downloaded, total } = progress;
+  const label = phase === 'preparing' ? 'Preparing download…'
+    : phase === 'resolving' ? 'Finding audio…'
+    : phase === 'downloading' ? 'Downloading audio…'
+    : phase === 'saving' ? 'Saving to your library…'
+    : phase === 'complete' ? 'Saved to your library'
+    : phase === 'error' ? progress.error || 'Download failed'
+    : 'Saving audio…';
+  const detail = phase === 'complete' ? 'Ready in Local music'
+    : phase === 'error' ? 'Please try again'
+    : percent !== null && phase !== 'fallback' ? `${percent}%`
+    : downloaded > 0 && phase !== 'fallback' ? `${formatMB(downloaded)}${total ? ` / ${formatMB(total)}` : ''}`
+    : '';
+  const determinate = percent !== null && phase !== 'fallback' && phase !== 'preparing';
+  return <div className={`download-progress ${className} download-${phase}`} role="status" aria-live="polite">
+    <div className="download-progress-heading"><span><ArrowDownToLine size={17}/><strong>{label}</strong></span><b>{detail}</b></div>
+    <div className="download-progress-track" title={progress.title}>{progress.title}</div>
+    <div className={`download-progress-rail ${determinate ? '' : 'indeterminate'}`} role="progressbar" aria-label={`${label} ${progress.title}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={determinate ? percent : undefined} aria-valuetext={detail || label}><span style={determinate ? { width: `${percent}%` } : undefined}/></div>
+  </div>;
+}
 const thumb = (id: string) => `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
 const featured: Track[] = [
   { id: '4NRXx6U8ABQ', title: 'Blinding Lights', artist: 'The Weeknd', duration: 200, thumbnail: thumb('4NRXx6U8ABQ') },
@@ -73,6 +98,8 @@ function App() {
   const [playlistCreating, setPlaylistCreating] = useState(false);
   const [importing, setImporting] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveProgress, setSaveProgress] = useState<SaveProgress | null>(null);
+  const saveJob = useRef<{ stop: () => void } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [theme, setTheme] = useState(() => localStorage.getItem('afterglow:theme') || 'rose');
   const [calm, setCalm] = useState(() => localStorage.getItem('afterglow:calm') === 'true');
@@ -108,11 +135,13 @@ function App() {
   const audioContext = useRef<AudioContext | null>(null);
   const analyser = useRef<AnalyserNode | null>(null);
   const beatFrame = useRef<number | null>(null);
+  const beatLastSample = useRef(0);
   const beatLevel = useRef(0);
   const closePlayerButton = useRef<HTMLButtonElement>(null);
   const focusCloseButton = useRef<HTMLButtonElement>(null);
   const focusRoot = useRef<HTMLDivElement>(null);
   const modalReturnFocus = useRef<HTMLElement | null>(null);
+  useEffect(() => () => { saveJob.current?.stop(); saveJob.current = null; }, []);
 
   useEffect(() => { localStorage.setItem('afterglow:liked', JSON.stringify(liked)); }, [liked]);
   useEffect(() => { localStorage.setItem('afterglow:queue', JSON.stringify(queue)); }, [queue]);
@@ -233,8 +262,17 @@ function App() {
     stopBeatLoop();
     if (calm || window.matchMedia('(prefers-reduced-motion: reduce)').matches || !analyser.current) return;
     const bins = new Uint8Array(analyser.current.frequencyBinCount);
-    const frame = () => {
+    // Only the visible stage needs per-frame CSS variable writes. Keep the
+    // visualizer separate from React state so audio analysis never renders App.
+    const stages = [...document.querySelectorAll<HTMLElement>('[data-reactive-visual]')]
+      .filter(element => visualFullscreen ? element.classList.contains('fullscreen-reactive')
+        : mobilePlayerOpen ? element.classList.contains('mobile-reactive')
+          : element.classList.contains('hero-reactive'));
+    beatLastSample.current = 0;
+    const frame = (now: number) => {
       if (!analyser.current || document.hidden) { beatFrame.current = requestAnimationFrame(frame); return; }
+      if (now - beatLastSample.current < 33) { beatFrame.current = requestAnimationFrame(frame); return; }
+      beatLastSample.current = now;
       analyser.current.getByteFrequencyData(bins);
       const band = (from: number, to: number, ceiling: number) => {
         let total = 0;
@@ -243,7 +281,7 @@ function App() {
       };
       const bass = band(1, 5, 165), mid = band(5, 25, 145), high = band(25, 70, 105);
       beatLevel.current += (bass - beatLevel.current) * (bass > beatLevel.current ? .4 : .13);
-      document.querySelectorAll<HTMLElement>('[data-reactive-visual]').forEach(element => {
+      stages.forEach(element => {
         element.style.setProperty('--beat', beatLevel.current.toFixed(3));
         element.style.setProperty('--bass', beatLevel.current.toFixed(3));
         element.style.setProperty('--mid', mid.toFixed(3));
@@ -253,7 +291,15 @@ function App() {
     };
     beatFrame.current = requestAnimationFrame(frame);
   };
-  useEffect(() => { if (playing) startBeatLoop(); else stopBeatLoop(); return () => { if (beatFrame.current !== null) cancelAnimationFrame(beatFrame.current); }; }, [playing, calm, visualIntensity]);
+  useEffect(() => {
+    if (playing) startBeatLoop(); else stopBeatLoop();
+    const onVisibilityChange = () => { if (document.hidden) stopBeatLoop(); else if (playing) startBeatLoop(); };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (beatFrame.current !== null) cancelAnimationFrame(beatFrame.current);
+    };
+  }, [playing, calm, visualIntensity, mobilePlayerOpen, visualFullscreen]);
   const refreshLocal = async () => {
     try {
       const response = await fetch('/api/local');
@@ -266,8 +312,11 @@ function App() {
   useEffect(() => {
     if (view !== 'local') return;
     void refreshLocal();
-    const interval = setInterval(() => void refreshLocal(), 10000);
-    return () => clearInterval(interval);
+    const refreshWhenVisible = () => {
+      if (!document.hidden) void refreshLocal();
+    };
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => document.removeEventListener('visibilitychange', refreshWhenVisible);
   }, [view]);
   useEffect(() => { if (audio.current) audio.current.volume = volume; }, [volume]);
   useEffect(() => {
@@ -280,7 +329,7 @@ function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [status, pickerTrack, mobilePlayerOpen, visualFullscreen]);
-  const openFullscreen = () => { setMobilePlayerOpen(false); setVisualFullscreen(true); };
+  const openFullscreen = useCallback(() => { setMobilePlayerOpen(false); setVisualFullscreen(true); }, []);
 
   useEffect(() => {
     if (!current || !audio.current) return;
@@ -317,16 +366,72 @@ function App() {
     if (current?.id === track.id) { audio.current?.pause(); setCurrent(null); setStatus('idle'); }
   };
   const saveCurrent = async () => {
-    if (!current || current.id.startsWith('local-') || saving) return;
-    setSaving(true); setMessage('Saving audio to after glow audio…');
+    if (!current || current.id.startsWith('local-') || saveJob.current) return;
+    const track = current;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let pollController: AbortController | undefined;
+    const stop = () => {
+      active = false;
+      clearTimeout(timer);
+      pollController?.abort();
+    };
+    const job = { stop };
+    saveJob.current = job;
+    setSaving(true);
+    setSaveProgress({ id: track.id, title: track.title, phase: 'preparing', downloaded: 0, total: null, percent: null });
+    setMessage('');
+    const poll = async () => {
+      if (!active) return;
+      pollController = new AbortController();
+      try {
+        const response = await fetch(`/api/save-status/${track.id}`, { signal: pollController.signal });
+        if (!active) return;
+        if (response.status === 404) {
+          setSaveProgress(previous => previous?.id === track.id ? { ...previous, phase: 'fallback', percent: null } : previous);
+          return; // Desktop servers may not expose progress.
+        }
+        if (!response.ok) throw new Error('Progress unavailable');
+        const data = await response.json() as SaveStatus;
+        if (!active) return;
+        if (['resolving', 'downloading', 'saving', 'complete', 'error'].includes(data.phase)) {
+          setSaveProgress(previous => previous?.id === track.id ? {
+            ...previous, phase: data.phase,
+            downloaded: typeof data.downloaded === 'number' && Number.isFinite(data.downloaded) ? Math.max(0, data.downloaded) : previous.downloaded,
+            total: typeof data.total === 'number' && Number.isFinite(data.total) && data.total > 0 ? data.total : null,
+            percent: typeof data.percent === 'number' && Number.isFinite(data.percent) ? Math.max(0, Math.min(100, Math.round(data.percent))) : null
+          } : previous);
+        }
+        if (data.phase === 'complete' || data.phase === 'error') return;
+      } catch {
+        if (!active) return;
+        // An unavailable progress endpoint must not interrupt the save itself.
+      }
+      if (active) timer = setTimeout(() => void poll(), 550);
+    };
+    timer = setTimeout(() => void poll(), 550);
     try {
-      const response = await fetch(`/api/save/${current.id}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: current.title }) });
+      const response = await fetch(`/api/save/${track.id}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: track.title }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Could not save this track.');
       await refreshLocal();
-      setMessage('Saved to after glow audio. Find it under Local music.');
-    } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not save this track.'); }
-    finally { setSaving(false); }
+      if (active) {
+        setSaveProgress(previous => previous?.id === track.id ? { ...previous, phase: 'complete', percent: 100 } : previous);
+        setMessage('Saved to after glow audio. Find it under Local music.');
+      }
+    } catch (error) {
+      if (active) {
+        const text = error instanceof Error ? error.message : 'Could not save this track.';
+        setSaveProgress(previous => previous?.id === track.id ? { ...previous, phase: 'error', error: text, percent: null } : previous);
+        setMessage(text);
+      }
+    } finally {
+      stop();
+      if (saveJob.current === job) {
+        saveJob.current = null;
+        setSaving(false);
+      }
+    }
   };
 
   const playTrack = (track: Track) => {
@@ -428,9 +533,9 @@ function App() {
   const activePlaylist = playlists.find(x => x.id === activePlaylistId) || null;
   const useGrid = libraryLayout === 'grid' && (view === 'local' || view === 'liked' || (view === 'playlists' && !!activePlaylist));
   const visibleUnsorted = view === 'liked' ? liked : view === 'queue' ? queue : view === 'local' ? localTracks : view === 'playlists' ? activePlaylist?.tracks || [] : results;
-  const visible = (view === 'local' || (view === 'playlists' && activePlaylist))
-    ? visibleUnsorted.filter(track => `${track.title} ${track.artist}`.toLowerCase().includes(localQuery.toLowerCase().trim())).slice().sort((a, b) => sortMode === 'title' ? a.title.localeCompare(b.title) : sortMode === 'artist' ? a.artist.localeCompare(b.artist) : (Date.parse(b.modifiedAt || '') || 0) - (Date.parse(a.modifiedAt || '') || 0))
-    : visibleUnsorted;
+  const visible = useMemo(() => (view === 'local' || (view === 'playlists' && activePlaylist))
+    ? visibleUnsorted.filter(track => `${track.title} ${track.artist}`.toLowerCase().includes(localQuery.toLowerCase().trim())).sort((a, b) => sortMode === 'title' ? a.title.localeCompare(b.title) : sortMode === 'artist' ? a.artist.localeCompare(b.artist) : (Date.parse(b.modifiedAt || '') || 0) - (Date.parse(a.modifiedAt || '') || 0))
+    : visibleUnsorted, [view, visibleUnsorted, activePlaylist, localQuery, sortMode]);
   const title = view === 'liked' ? 'Your favorites' : view === 'queue' ? 'Up next' : view === 'local' ? 'Your local music' : view === 'playlists' ? activePlaylist?.name || 'Your playlists' : searchTerm ? `Results for “${searchTerm}”` : 'On repeat lately';
   const hero = current || featured[0];
   const heroImage = current?.id.startsWith('local-') ? featured[0].thumbnail : `https://i.ytimg.com/vi/${hero.id}/maxresdefault.jpg`;
@@ -574,6 +679,7 @@ function App() {
         </div>
       </main>
 
+      {saveProgress && !mobilePlayerOpen && <DownloadProgress progress={saveProgress} className="download-progress-floating"/>}
       <div className="player-bar">
         <div className="player-track">
           <motion.div layoutId={reducedMotion ? undefined : 'now-playing-art'} className="player-art">{current?.thumbnail ? <img src={current.thumbnail} alt=""/> : <Music2 size={21}/>}</motion.div>
@@ -608,7 +714,8 @@ function App() {
           <div className="mobile-now-details"><div><span className="section-kicker">YOUR CURRENT FREQUENCY</span><h2>{current?.title || 'Find your frequency'}</h2><p>{current?.artist || 'Pick a track to get started'}</p></div>{current && <button className={`icon-btn ${liked.some(x => x.id === current.id) ? 'is-liked' : ''}`} onClick={() => toggleLike(current)} aria-label="Toggle favorite"><Heart size={22} fill={liked.some(x => x.id === current.id) ? 'currentColor' : 'none'}/></button>}</div>
           <div className="mobile-now-timeline"><input aria-label="Seek in full player" type="range" min="0" max={duration || 1} value={Math.min(time, duration || 1)} onChange={event => { if (audio.current) audio.current.currentTime = Number(event.target.value); }} style={{ '--progress': `${duration ? time / duration * 100 : 0}%` } as React.CSSProperties}/><div><span>{formatTime(time)}</span><span>{formatTime(duration)}</span></div></div>
           <div className="mobile-now-controls"><button onClick={() => setShuffle(!shuffle)} className={shuffle ? 'control-on' : ''} aria-label="Shuffle" aria-pressed={shuffle}><Shuffle size={22}/></button><button onClick={previous} aria-label="Previous"><SkipBack size={28} fill="currentColor"/></button><button className="mobile-now-play" onClick={togglePlay} disabled={status === 'loading'} aria-label={playing ? 'Pause' : 'Play'}>{status === 'loading' ? <LoaderCircle size={25} className="spin"/> : playing ? <Pause size={26} fill="currentColor"/> : <Play size={26} fill="currentColor"/>}</button><button onClick={next} aria-label="Next"><SkipForward size={28} fill="currentColor"/></button><button onClick={() => { if (current) { setMobilePlayerOpen(false); setPickerTrack(current); } }} disabled={!current} aria-label="Add current track to playlist"><ListPlus size={22}/></button></div>
-          {current && !current.id.startsWith('local-') && <button className="mobile-save-track" disabled={saving} onClick={() => void saveCurrent()}><ArrowDownToLine size={18}/>{saving ? 'Saving to your library…' : 'Save this track offline'}</button>}
+           {saveProgress && <DownloadProgress progress={saveProgress} className="download-progress-modal"/>}
+           {current && !current.id.startsWith('local-') && <button className="mobile-save-track" disabled={saving} onClick={() => void saveCurrent()}><ArrowDownToLine size={18}/>{saving && saveProgress?.id === current.id ? saveProgress.percent !== null ? `Downloading ${saveProgress.percent}%` : saveProgress.phase === 'preparing' ? 'Preparing download…' : 'Saving to your library…' : 'Save this track offline'}</button>}
         </motion.div>}
       </AnimatePresence>
       {visualFullscreen && <div ref={focusRoot} className="fullscreen-listening" role="dialog" aria-modal="true" aria-label="Fullscreen listening mode">
@@ -623,7 +730,7 @@ function App() {
           {playlistCreating ? <form className="picker-create" onSubmit={event => { event.preventDefault(); createPlaylist(); }}><input autoFocus maxLength={80} placeholder="Playlist name" aria-label="New playlist name" value={newPlaylistName} onChange={event => setNewPlaylistName(event.target.value)}/><button disabled={!newPlaylistName.trim()} type="submit">Create & add</button></form> : <button className="picker-new" onClick={() => setPlaylistCreating(true)}><Plus size={19}/> Make a new playlist</button>}
         </motion.div>
       </motion.div>}</AnimatePresence>
-      <audio ref={audio} preload="metadata" onCanPlay={() => { setStatus('ready'); if (shouldPlay.current && audio.current) { shouldPlay.current = false; audio.current.play().catch(() => setMessage('Ready to play. Press play to start.')); } }} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onTimeUpdate={() => setTime(audio.current?.currentTime || 0)} onDurationChange={() => setDuration(audio.current?.duration || current?.duration || 0)} onEnded={next} onError={() => { setStatus('error'); setMessage('This track could not be played. Try another one.'); }}/>
+      <audio ref={audio} preload="metadata" onCanPlay={() => { setStatus('ready'); if (shouldPlay.current && audio.current) { shouldPlay.current = false; audio.current.play().catch(() => setMessage('Ready to play. Press play to start.')); } }} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onTimeUpdate={() => setTime(Math.floor(audio.current?.currentTime || 0))} onDurationChange={() => setDuration(audio.current?.duration || current?.duration || 0)} onEnded={next} onError={() => { setStatus('error'); setMessage('This track could not be played. Try another one.'); }}/>
       <AnimatePresence>{message && <motion.div className="toast" role="status" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 10 }}><span>{message}</span><button onClick={() => setMessage('')} aria-label="Dismiss notification"><X size={17}/></button></motion.div>}</AnimatePresence>
     </div>
   );
