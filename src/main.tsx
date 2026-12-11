@@ -108,7 +108,7 @@ function App() {
   const [calm, setCalm] = useState(() => localStorage.getItem('afterglow:calm') === 'true');
   const [visualMode, setVisualMode] = useState<VisualMode>(() => {
     const saved = localStorage.getItem('afterglow:visual-mode');
-    return saved === 'art' ? 'art' : 'blob';
+    return saved === 'art' ? 'art' : 'wave';
   });
   const [visualIntensity, setVisualIntensity] = useState(() => {
     const saved = Number(localStorage.getItem('afterglow:visual-intensity') || '1');
@@ -806,7 +806,7 @@ function App() {
   return (
     <div className={`app-shell view-${view} theme-${theme} bg-${backgroundStyle} ${calm ? 'calm-mode' : ''}`} style={autoAccent && artworkColor ? { '--accent': artworkColor.accent, '--accent-dark': artworkColor.dark, '--accent-ink': artworkColor.ink } as React.CSSProperties : undefined}>
       <aside className={`sidebar ${showMobileNav ? 'sidebar-open' : ''}`}>
-        <div className="brand"><div className="brand-symbol"><span/><span/><span/><span/></div><span>afterglow<span className="brand-dot">.</span></span></div>
+        <div className="brand"><div className="brand-symbol"><span/><span/><span/><span/></div><span className="brand-name"><span>afterglow<span className="brand-dot">.</span></span><small className="brand-studio">LJ STUDIO</small></span></div>
         <div className="side-section-label">YOUR SPACE</div>
         <nav className="side-nav" aria-label="Main navigation">
           <button className={view === 'discover' ? 'selected' : ''} onClick={() => { setView('discover'); setShowMobileNav(false); }}><Sparkles size={19}/><span>Discover</span></button>
@@ -822,10 +822,11 @@ function App() {
           <div className="theme-swatches" aria-label="Accent theme">{(['rose','violet','mint','gold'] as const).map(color => <button key={color} title={`${color} theme`} aria-label={`${color} theme`} aria-pressed={theme === color} className={`swatch swatch-${color} ${theme === color ? 'chosen' : ''}`} onClick={() => setTheme(color)}/>)}</div>
           <label><span>Match artwork colors</span><input type="checkbox" checked={autoAccent} onChange={event => setAutoAccent(event.target.checked)}/></label>
           <label><span>Ambient motion</span><input type="checkbox" checked={!calm} onChange={event => setCalm(!event.target.checked)}/></label>
-           <label><span>Artwork visual</span><input type="checkbox" checked={visualMode === 'art'} onChange={event => setVisualMode(event.target.checked ? 'art' : 'blob')}/></label>
+           <label><span>Artwork visual</span><input type="checkbox" checked={visualMode === 'art'} onChange={event => setVisualMode(event.target.checked ? 'art' : 'wave')}/></label>
            <div className="dj-settings"><label><span>DJ crossfade</span><input type="checkbox" checked={djEnabled} onChange={event => setDjEnabled(event.target.checked)}/></label><div className="dj-duration"><span>Fade duration <strong>{djSeconds}s</strong></span><input aria-label="Crossfade duration in seconds" type="range" min="3" max="12" step="1" value={djSeconds} disabled={!djEnabled} onChange={event => setDjSeconds(Number(event.target.value))}/></div></div>
           <div className="settings-range"><span>Visual intensity <strong>{Math.round(visualIntensity * 100)}%</strong></span><input aria-label="Visual intensity" type="range" min=".2" max="1.8" step=".1" value={visualIntensity} onChange={event => setVisualIntensity(Number(event.target.value))}/></div>
           <div className="settings-backdrops"><span>BACKDROP</span><div>{(['aura','noir','horizon'] as const).map(style => <button key={style} onClick={() => setBackgroundStyle(style)} aria-pressed={backgroundStyle === style} className={backgroundStyle === style ? 'selected' : ''}>{style}</button>)}</div></div>
+          <div className="settings-credit">CRAFTED BY <strong>LJ STUDIO</strong></div>
         </div>}
         <div className="side-divider"/>
         <div className="side-section-label">FIND YOUR MOOD</div>
@@ -869,7 +870,7 @@ function App() {
               </button>
               <div className="hero-index"><span>01</span><div/><span>THE FEELING</span></div>
             </div>
-            <ReactiveVisual className="hero-reactive" thumbnail={hero.thumbnail} title={hero.title} playing={playing} mode={visualMode} onModeChange={setVisualMode} onMaximize={openFullscreen}/>
+            <ReactiveVisual className="hero-reactive" thumbnail={hero.thumbnail} title={hero.title} playing={playing} mode={visualMode} onModeChange={setVisualMode} onMaximize={openFullscreen} analyser={analyser} intensity={visualIntensity}/>
           </section>
 
           <div className="content-grid">
@@ -915,7 +916,7 @@ function App() {
               <div className="tip-card"><span className="tip-sparkle">✳</span><div><strong>Know exactly what you want?</strong><p>Paste any YouTube video link in the search bar. We'll find the audio for you.</p></div></div>
             </aside>
           </div>
-          <footer className="page-footer"><span>AFTERGLOW / MADE FOR THE MOMENT</span><span>KEEP LISTENING. KEEP FEELING.</span></footer>
+          <footer className="page-footer"><span>AFTERGLOW / LJ STUDIO</span><span>KEEP LISTENING. KEEP FEELING.</span></footer>
         </div>
       </main>
 
@@ -950,7 +951,7 @@ function App() {
       <AnimatePresence>
         {mobilePlayerOpen && <motion.div className="mobile-now-playing" role="dialog" aria-modal="true" aria-label="Now playing" initial={reducedMotion ? false : { y: '100%', opacity: .8 }} animate={{ y: 0, opacity: 1 }} exit={reducedMotion ? undefined : { y: '100%', opacity: .8 }} transition={reducedMotion ? { duration: 0 } : { type: 'spring', damping: 32, stiffness: 320 }}>
           <div className="mobile-now-top"><button ref={closePlayerButton} onClick={() => setMobilePlayerOpen(false)} aria-label="Close player"><ChevronDown size={26}/></button><span>AFTERGLOW / NOW PLAYING</span><button onClick={() => { setMobilePlayerOpen(false); setView('queue'); }} aria-label="Open queue"><ListMusic size={21}/></button></div>
-          <motion.div layoutId={reducedMotion ? undefined : 'now-playing-art'} className="mobile-reactive-shell"><ReactiveVisual className="mobile-reactive" thumbnail={hero.thumbnail} title={hero.title} playing={playing} mode={visualMode} onModeChange={setVisualMode} onMaximize={openFullscreen}/></motion.div>
+          <motion.div layoutId={reducedMotion ? undefined : 'now-playing-art'} className="mobile-reactive-shell"><ReactiveVisual className="mobile-reactive" thumbnail={hero.thumbnail} title={hero.title} playing={playing} mode={visualMode} onModeChange={setVisualMode} onMaximize={openFullscreen} analyser={analyser} intensity={visualIntensity}/></motion.div>
           <div className="mobile-now-details"><div><span className="section-kicker">YOUR CURRENT FREQUENCY</span><h2>{current?.title || 'Find your frequency'}</h2><p>{current?.artist || 'Pick a track to get started'}</p></div>{current && <button className={`icon-btn ${liked.some(x => x.id === current.id) ? 'is-liked' : ''}`} onClick={() => toggleLike(current)} aria-label="Toggle favorite"><Heart size={22} fill={liked.some(x => x.id === current.id) ? 'currentColor' : 'none'}/></button>}</div>
            <div className="mobile-now-timeline"><input aria-label="Seek in full player" type="range" min="0" max={duration || 1} value={Math.min(time, duration || 1)} onChange={event => { engine.current?.seek(Number(event.target.value)); }} style={{ '--progress': `${duration ? time / duration * 100 : 0}%` } as React.CSSProperties}/><div><span>{formatTime(time)}</span><span>{formatTime(duration)}</span></div></div>
           <div className="mobile-now-controls"><button onClick={() => setShuffle(!shuffle)} className={shuffle ? 'control-on' : ''} aria-label="Shuffle" aria-pressed={shuffle}><Shuffle size={22}/></button><button onClick={previous} aria-label="Previous"><SkipBack size={28} fill="currentColor"/></button><button className="mobile-now-play" onClick={togglePlay} disabled={status === 'loading'} aria-label={playing ? 'Pause' : 'Play'}>{status === 'loading' ? <LoaderCircle size={25} className="spin"/> : playing ? <Pause size={26} fill="currentColor"/> : <Play size={26} fill="currentColor"/>}</button><button onClick={next} aria-label="Next"><SkipForward size={28} fill="currentColor"/></button><button onClick={() => { if (current) { setMobilePlayerOpen(false); setPickerTrack(current); } }} disabled={!current} aria-label="Add current track to playlist"><ListPlus size={22}/></button></div>
@@ -960,7 +961,7 @@ function App() {
         </motion.div>}
       </AnimatePresence>
       {visualFullscreen && <div ref={focusRoot} className="fullscreen-listening" role="dialog" aria-modal="true" aria-label="Fullscreen listening mode">
-        <ReactiveVisual className="fullscreen-reactive" thumbnail={hero.thumbnail} title={hero.title} playing={playing} mode={visualMode} onModeChange={setVisualMode}/>
+        <ReactiveVisual className="fullscreen-reactive" thumbnail={hero.thumbnail} title={hero.title} playing={playing} mode={visualMode} onModeChange={setVisualMode} analyser={analyser} intensity={visualIntensity}/>
         <div className="fullscreen-toolbar"><span>AFTERGLOW <i/> JUST THE MUSIC</span><button ref={focusCloseButton} onClick={() => setVisualFullscreen(false)} aria-label="Minimize visual" title="Exit fullscreen"><Minimize2 size={19}/> Minimize</button></div>
         <div className="fullscreen-playback"><div className="fullscreen-track"><strong>{current?.title || 'Find your frequency'}</strong><span>{current?.artist || 'Pick a track to start'}</span></div><div className="fullscreen-controls"><button onClick={previous} aria-label="Previous"><SkipBack size={23} fill="currentColor"/></button><button className="fullscreen-play" onClick={togglePlay} disabled={status === 'loading'} aria-label={playing ? 'Pause' : 'Play'}>{status === 'loading' ? <LoaderCircle className="spin" size={22}/> : playing ? <Pause size={22} fill="currentColor"/> : <Play size={22} fill="currentColor"/>}</button><button onClick={next} aria-label="Next"><SkipForward size={23} fill="currentColor"/></button></div><span className="fullscreen-time">{formatTime(time)} / {formatTime(duration)}</span></div>
       </div>}

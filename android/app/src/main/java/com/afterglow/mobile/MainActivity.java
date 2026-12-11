@@ -22,6 +22,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.ValueCallback;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 
 import com.chaquo.python.Python;
@@ -38,6 +39,7 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
     private static final int PICK_AUDIO = 19;
     private static final int NOTIFICATIONS = 23;
     private WebView web;
+    private FrameLayout shell;
     private ValueCallback<Uri[]> pendingFiles;
     private String origin;
     private TextView loadingText;
@@ -45,9 +47,9 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        setContentView(R.layout.activity_loading);
         configureWindow();
         registerBackCallback();
-        setContentView(R.layout.activity_loading);
         loadingText = findViewById(R.id.loading_message);
         PlaybackService.setListener(this);
         requestNotificationPermission();
@@ -82,7 +84,7 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
         // bar and cutout insets as padding so nothing hides under a bar.
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
-            WindowInsetsController controller = getWindow().getInsetsController();
+            WindowInsetsController controller = getWindow().getDecorView().getWindowInsetsController();
             if (controller != null) {
                 controller.setSystemBarsAppearance(0,
                     WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
@@ -197,24 +199,6 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
         settings.setDisplayZoomControls(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         web.addJavascriptInterface(new NativeBridge(), "AfterGlowNative");
-        web.setOnApplyWindowInsetsListener((view, insets) -> {
-            int top, bottom, left, right;
-            if (Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets bars = insets.getInsets(
-                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
-                top = bars.top;
-                bottom = bars.bottom;
-                left = bars.left;
-                right = bars.right;
-            } else {
-                top = insets.getSystemWindowInsetTop();
-                bottom = insets.getSystemWindowInsetBottom();
-                left = insets.getSystemWindowInsetLeft();
-                right = insets.getSystemWindowInsetRight();
-            }
-            view.setPadding(left, top, right, bottom);
-            return insets;
-        });
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
@@ -239,11 +223,58 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
             }
         });
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
-        setContentView(web);
-        web.requestApplyInsets();
+        // A WebView paints its page over its whole view, ignoring its own
+        // padding, so the window insets have to be carried by a parent frame.
+        // Otherwise the page runs under the status bar and the 3-button
+        // navigation bar, which is exactly how it collided before.
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(Color.rgb(16, 16, 21));
+        frame.addView(web, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        frame.setOnApplyWindowInsetsListener((view, insets) -> {
+            applyInsets(insets);
+            return insets;
+        });
+        shell = frame;
+        setContentView(frame);
+        // The WebView is attached after the loading layout, so an immediate
+        // requestApplyInsets() can run before it has a window and be dropped.
+        // Apply the current insets now and again once it is attached.
+        WindowInsets known = frame.getRootWindowInsets();
+        if (known != null) applyInsets(known);
+        frame.post(() -> {
+            if (frame.getParent() == null) return;
+            WindowInsets current = frame.getRootWindowInsets();
+            if (current != null) applyInsets(current);
+            frame.requestApplyInsets();
+        });
         web.setAlpha(0f);
         web.animate().alpha(1f).setDuration(180).start();
         web.loadUrl(origin + "/");
+    }
+
+    /** Pad the page for the status bar, cutout, navigation bar and keyboard. */
+    private void applyInsets(WindowInsets insets) {
+        View frame = shell;
+        if (frame == null) return;
+        int top, bottom, left, right;
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.graphics.Insets bars = insets.getInsets(
+                WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+            top = bars.top;
+            bottom = bars.bottom;
+            left = bars.left;
+            right = bars.right;
+        } else {
+            top = insets.getSystemWindowInsetTop();
+            bottom = insets.getSystemWindowInsetBottom();
+            left = insets.getSystemWindowInsetLeft();
+            right = insets.getSystemWindowInsetRight();
+        }
+        if (left == frame.getPaddingLeft() && top == frame.getPaddingTop()
+            && right == frame.getPaddingRight() && bottom == frame.getPaddingBottom()) return;
+        frame.setPadding(left, top, right, bottom);
+        Log.i("AfterGlow", "Insets l=" + left + " t=" + top + " r=" + right + " b=" + bottom);
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -317,7 +348,14 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
     // suspends the HTML audio elements. PlaybackService keeps the process awake
     // while audio is playing, so lock-screen playback continues.
     @Override protected void onPause() { super.onPause(); }
-    @Override protected void onResume() { super.onResume(); }
+    @Override protected void onResume() {
+        super.onResume();
+        if (shell != null) {
+            WindowInsets insets = shell.getRootWindowInsets();
+            if (insets != null) applyInsets(insets);
+            shell.requestApplyInsets();
+        }
+    }
 
     @Override protected void onDestroy() {
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
