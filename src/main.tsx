@@ -980,4 +980,7 @@ function App() {
   );
 }
 
+// The native frame has already applied Android's system-bar insets. CSS
+// safe-area env() values must not be applied again inside that WebView.
+if (nativeShell) document.documentElement.classList.add('native-shell');
 createRoot(document.getElementById('root')!).render(<App/>);

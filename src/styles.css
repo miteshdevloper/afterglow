@@ -177,6 +177,25 @@
 .brand-studio{font-family:'DM Sans',sans-serif;font-size:8px;font-weight:800;letter-spacing:2.7px;color:#96858f}
 .settings-credit{display:flex;align-items:center;gap:6px;margin-top:14px;padding-top:12px;border-top:1px solid #ffffff14;font-size:8px;letter-spacing:2px;color:#8a7d86;font-weight:800}
 .settings-credit strong{color:var(--accent);font-weight:800}
+/* The Android shell pads the WebView to the system bars. WebView also reports
+   those bars through CSS env(safe-area-inset-*); applying both leaves a large
+   empty band beneath the tabs and pushes the search box down. Browser/PWA
+   layouts still use the CSS safe areas above. */
+@media(max-width:700px){
+  :root.native-shell{--mobile-tabs-height:62px}
+  .native-shell .topbar{height:64px;padding-top:0}
+  .native-shell .app-shell{padding-bottom:146px}
+  .native-shell .mobile-tabs{padding-bottom:0}
+  .native-shell .mobile-now-playing{padding-top:0;padding-bottom:0}
+  .native-shell .toast{bottom:144px}
+  .native-shell .download-progress-floating{bottom:142px}
+  .native-shell .app-shell:has(.download-progress-floating) .toast{bottom:250px}
+  .native-shell .playlist-picker{padding-bottom:22px}
+  .native-shell .track-action-sheet{padding-bottom:22px}
+  .native-shell .fullscreen-reactive .visual-modes{bottom:108px}
+  .native-shell .fullscreen-toolbar{top:18px}
+  .native-shell .fullscreen-playback{bottom:18px}
+}
 
 /* DJ queue: tactile ordered controls remain available to keyboard and touch. */
 .track-reorder{display:flex;flex:none;flex-direction:column;justify-content:center;gap:2px}
