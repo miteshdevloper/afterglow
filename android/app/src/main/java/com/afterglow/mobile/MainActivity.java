@@ -1,14 +1,21 @@
 package com.afterglow.mobile;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -18,28 +25,32 @@ import android.webkit.ValueCallback;
 import android.widget.TextView;
 
 import com.chaquo.python.Python;
+
+import org.json.JSONObject;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Executors;
 
-public class MainActivity extends Activity {
+public class MainActivity extends Activity implements PlaybackService.Listener {
     private static final int PICK_AUDIO = 19;
+    private static final int NOTIFICATIONS = 23;
     private WebView web;
     private ValueCallback<Uri[]> pendingFiles;
     private String origin;
+    private TextView loadingText;
+    private Object backCallback;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().setStatusBarColor(Color.rgb(18, 15, 27));
-        getWindow().setNavigationBarColor(Color.rgb(18, 15, 27));
-        TextView loading = new TextView(this);
-        loading.setText("Starting After Glow…");
-        loading.setTextColor(Color.WHITE);
-        loading.setBackgroundColor(Color.rgb(18, 15, 27));
-        loading.setGravity(17);
-        setContentView(loading);
+        configureWindow();
+        registerBackCallback();
+        setContentView(R.layout.activity_loading);
+        loadingText = findViewById(R.id.loading_message);
+        PlaybackService.setListener(this);
+        requestNotificationPermission();
         Executors.newSingleThreadExecutor().execute(() -> {
             try {
                 long started = SystemClock.elapsedRealtime();
@@ -59,9 +70,51 @@ public class MainActivity extends Activity {
                 runOnUiThread(this::showWeb);
             } catch (Exception error) {
                 Log.e("AfterGlow", "Startup failed", error);
-                runOnUiThread(() -> loading.setText("Could not start After Glow:\n" + error.getMessage()));
+                runOnUiThread(() -> {
+                    if (loadingText != null) loadingText.setText("Could not start After Glow:\n" + error.getMessage());
+                });
             }
         });
+    }
+
+    private void configureWindow() {
+        // Let the page reach the screen edges; the WebView applies the system
+        // bar and cutout insets as padding so nothing hides under a bar.
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.setSystemBarsAppearance(0,
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            }
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+    }
+
+    /**
+     * Android 15 apps target the predictive back gesture, which no longer calls
+     * onBackPressed. Register the platform callback so back still closes the
+     * page's own sheet before it leaves the app.
+     */
+    private void registerBackCallback() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        android.window.OnBackInvokedCallback callback = this::handleBack;
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+            android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+        backCallback = callback;
+    }
+
+    private void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return;
+        requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, NOTIFICATIONS);
     }
 
     private void installAssets(File directory) throws Exception {
@@ -127,7 +180,10 @@ public class MainActivity extends Activity {
 
     private void showWeb() {
         web = new WebView(this);
-        web.setBackgroundColor(Color.rgb(18, 15, 27));
+        web.setBackgroundColor(Color.rgb(16, 16, 21));
+        web.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        web.setVerticalScrollBarEnabled(false);
+        web.setHorizontalScrollBarEnabled(false);
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -136,6 +192,29 @@ public class MainActivity extends Activity {
         settings.setAllowContentAccess(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setSupportZoom(false);
+        settings.setBuiltInZoomControls(false);
+        settings.setDisplayZoomControls(false);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        web.addJavascriptInterface(new NativeBridge(), "AfterGlowNative");
+        web.setOnApplyWindowInsetsListener((view, insets) -> {
+            int top, bottom, left, right;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                top = bars.top;
+                bottom = bars.bottom;
+                left = bars.left;
+                right = bars.right;
+            } else {
+                top = insets.getSystemWindowInsetTop();
+                bottom = insets.getSystemWindowInsetBottom();
+                left = insets.getSystemWindowInsetLeft();
+                right = insets.getSystemWindowInsetRight();
+            }
+            view.setPadding(left, top, right, bottom);
+            return insets;
+        });
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
@@ -161,6 +240,9 @@ public class MainActivity extends Activity {
         });
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         setContentView(web);
+        web.requestApplyInsets();
+        web.setAlpha(0f);
+        web.animate().alpha(1f).setDuration(180).start();
         web.loadUrl(origin + "/");
     }
 
@@ -179,12 +261,72 @@ public class MainActivity extends Activity {
         pendingFiles = null;
     }
 
-    @Override public void onBackPressed() {
-        if (web != null && web.canGoBack()) web.goBack();
-        else super.onBackPressed();
+    /**
+     * Native media controls arrive here. The WebView remains the owner of the
+     * queue and the audio elements, so commands are forwarded into the page.
+     */
+    @Override public void onMediaCommand(String command, long value) {
+        if (web == null) return;
+        String script = "window.__afterglowNative&&window.__afterglowNative.command("
+            + JSONObject.quote(command) + "," + value + ")";
+        web.evaluateJavascript(script, null);
     }
 
+    private class NativeBridge {
+        @JavascriptInterface public void update(String json) {
+            try {
+                PlaybackService.update(MainActivity.this, new JSONObject(json));
+            } catch (Exception error) {
+                Log.w("AfterGlow", "Ignoring malformed playback state", error);
+            }
+        }
+
+        @JavascriptInterface public void haptic(String kind) {
+            runOnUiThread(() -> {
+                View target = web != null ? web : getWindow().getDecorView();
+                target.performHapticFeedback(
+                    "medium".equals(kind) ? HapticFeedbackConstants.LONG_PRESS : HapticFeedbackConstants.KEYBOARD_TAP);
+            });
+        }
+
+        @JavascriptInterface public void keepAwake(boolean awake) {
+            runOnUiThread(() -> {
+                if (awake) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            });
+        }
+    }
+
+    @Override public void onBackPressed() {
+        // Legacy path used before Android 13 and by Android 13/14 when the
+        // predictive-back callback is not active.
+        handleBack();
+    }
+
+    /** Let the page close whichever sheet or player is open, else leave. */
+    private void handleBack() {
+        if (web == null) { finish(); return; }
+        web.evaluateJavascript(
+            "(function(){try{return !!(window.__afterglowBack&&window.__afterglowBack());}catch(e){return false;}})()",
+            handled -> {
+                if (!"true".equals(handled)) finish();
+            });
+    }
+
+    // The WebView is deliberately not paused when the Activity stops: pausing it
+    // suspends the HTML audio elements. PlaybackService keeps the process awake
+    // while audio is playing, so lock-screen playback continues.
+    @Override protected void onPause() { super.onPause(); }
+    @Override protected void onResume() { super.onResume(); }
+
     @Override protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                (android.window.OnBackInvokedCallback) backCallback);
+            backCallback = null;
+        }
+        PlaybackService.setListener(null);
+        if (!isChangingConfigurations()) PlaybackService.shutdown();
         if (pendingFiles != null) { pendingFiles.onReceiveValue(null); pendingFiles = null; }
         if (web != null) { web.destroy(); web = null; }
         super.onDestroy();

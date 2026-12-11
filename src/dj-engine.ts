@@ -126,8 +126,28 @@ export class DjEngine {
   }
 
   load(id: string, autoplay: boolean, transition = false) {
-    if (transition && this.enabled && this.context && this.isPlaying && this.standbyId === id && this.decks[1 - this.active].readyState >= 2) {
-      this.startFade();
+    if (transition && !this.fading && this.standbyId === id && this.decks[1 - this.active].readyState >= 2) {
+      if (this.enabled && this.context && this.isPlaying && autoplay) {
+        this.startFade();
+        return;
+      }
+      // A ready deck is useful even with DJ switched off. Handoff avoids a
+      // second audio request and the decode/buffering pause between songs.
+      this.cancelFade();
+      const previous = this.element;
+      if (this.pendingStart) previous.removeEventListener('canplay', this.pendingStart);
+      this.pendingStart = null;
+      ++this.token;
+      previous.pause();
+      this.active = 1 - this.active;
+      this.currentId = id;
+      this.standbyId = null;
+      this.applyVolume();
+      this.onEvents.switched(id);
+      this.onEvents.time(this.element.currentTime, this.duration());
+      this.onEvents.ready(this.duration());
+      if (autoplay) void this.play().catch(() => this.onEvents.blocked());
+      this.clearStandby();
       return;
     }
     this.cancelFade();
@@ -156,7 +176,7 @@ export class DjEngine {
   }
 
   preload(id: string | null) {
-    if (!this.enabled || !id || id === this.currentId || this.fading) { this.clearStandby(); return; }
+    if (!id || id === this.currentId || this.fading) { this.clearStandby(); return; }
     if (id === this.standbyId) return;
     const deck = this.decks[1 - this.active];
     deck.pause();

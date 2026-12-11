@@ -3,7 +3,8 @@ import { mkdtemp, mkdir, readFile, readdir, writeFile, rm } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { migrateLegacyAudio, recommendTracks } from './index.js';
+import express from 'express';
+import { createPrefetchQueue, likelyPrefetchIds, migrateLegacyAudio, recommendTracks, relayAudio } from './index.js';
 
 async function serve(app) {
   const server = app.listen(0, '127.0.0.1');
@@ -238,6 +239,83 @@ test('recommendation and prefetch endpoints reject invalid IDs before any yt-dlp
     assert.equal((await fetch(`${instance.url}/api/recommendations?seed=https%3A%2F%2Fevil.example&artist=x&title=y`)).status, 400);
     assert.equal((await fetch(`${instance.url}/api/recommendations?seed=local-0123456789abcdef01234567`)).status, 404);
     assert.equal((await fetch(`${instance.url}/api/prefetch/not-valid`, { method: 'POST' })).status, 400);
+  } finally { await instance.close(); }
+});
+
+test('search prefetch selects only two distinct valid results in order', () => {
+  assert.deepEqual(likelyPrefetchIds([
+    null, { id: 'invalid' }, { id: 'track000001' }, { id: 'track000001' },
+    { id: 'track000002' }, { id: 'track000003' }
+  ]), ['track000001', 'track000002']);
+});
+
+test('prefetch queue limits running work and pending IDs, deduplicates, and prioritizes manual requests', async () => {
+  const started = [];
+  const releases = new Map();
+  const queue = createPrefetchQueue(id => {
+    started.push(id);
+    return new Promise(resolve => releases.set(id, resolve));
+  }, { concurrency: 2, maxPending: 2 });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  assert.equal(queue.enqueue('a'), true);
+  assert.equal(queue.enqueue('b'), true);
+  await tick();
+  assert.deepEqual(started, ['a', 'b']);
+  assert.equal(queue.enqueue('c'), true);
+  assert.equal(queue.enqueue('c'), true);
+  assert.equal(queue.enqueue('d'), true);
+  assert.equal(queue.enqueue('e'), false);
+  assert.equal(queue.enqueue('b'), true);
+  releases.get('a')();
+  await tick();
+  assert.deepEqual(started, ['a', 'b', 'c']);
+  assert.equal(queue.enqueue('e', true), true);
+  releases.get('b')();
+  await tick();
+  assert.deepEqual(started, ['a', 'b', 'c', 'e']);
+  releases.get('c')();
+  await tick();
+  assert.deepEqual(started, ['a', 'b', 'c', 'e', 'd']);
+  releases.get('e')();
+  releases.get('d')();
+  await tick();
+  assert.equal(queue.enqueue('a'), true);
+  await tick();
+  releases.get('a')();
+  await tick();
+});
+
+test('stream and download report resolver cache status and upstream header latency, including retries and errors', async () => {
+  const testApp = express();
+  const calls = [];
+  testApp.get('/stream/:id', (req, res) => {
+    void relayAudio(req, res, false, async (_id, refresh) => {
+      calls.push(`resolve:${Boolean(refresh)}`);
+      return { url: refresh ? 'https://media.example/fresh' : 'https://media.example/old' };
+    }, async (url, options) => {
+      calls.push(`${url}:${options.headers.Range}`);
+      return url.endsWith('/old')
+        ? new Response(null, { status: 403 })
+        : new Response('audio', { status: 206, headers: { 'Content-Type': 'audio/mp4', 'Content-Range': 'bytes 0-4/5' } });
+    });
+  });
+  testApp.get('/download/:id', (req, res) => {
+    void relayAudio(req, res, true, async () => { throw new Error('resolver failed'); });
+  });
+  const instance = await serve(testApp);
+  try {
+    const stream = await fetch(`${instance.url}/stream/track000001`, { headers: { Range: 'bytes=0-4' } });
+    assert.equal(stream.status, 206);
+    assert.equal(await stream.text(), 'audio');
+    assert.match(stream.headers.get('server-timing'), /^media-resolve;dur=\d+\.\d;desc="cache-miss", upstream-response;dur=\d+\.\d$/);
+    assert.deepEqual(calls, [
+      'resolve:false', 'https://media.example/old:bytes=0-4',
+      'resolve:true', 'https://media.example/fresh:bytes=0-4'
+    ]);
+    const failed = await fetch(`${instance.url}/download/track000001`);
+    assert.equal(failed.status, 502);
+    assert.match(failed.headers.get('server-timing'), /media-resolve;dur=\d+\.\d;desc="cache-miss"/);
+    assert.equal((await failed.json()).error, 'resolver failed');
   } finally { await instance.close(); }
 });
 

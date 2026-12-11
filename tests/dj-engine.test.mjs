@@ -16,7 +16,8 @@ class Deck extends EventTarget {
   volume = 1;
   preload = '';
   src = '';
-  load() { this.readyState = this.src ? 4 : 0; if (this.src) queueMicrotask(() => this.dispatchEvent(new Event('canplay'))); }
+  loadCount = 0;
+  load() { this.loadCount++; this.readyState = this.src ? 4 : 0; if (this.src) queueMicrotask(() => this.dispatchEvent(new Event('canplay'))); }
   removeAttribute(key) { if (key === 'src') this.src = ''; }
   async play() { this.paused = false; this.dispatchEvent(new Event('play')); }
   pause() { this.paused = true; this.dispatchEvent(new Event('pause')); }
@@ -118,6 +119,23 @@ test('downloaded YouTube playlist references play from the local library', async
   engine.dropDownloaded(youtubeId);
   engine.load(youtubeId, false);
   assert.equal(decks[0].src, `/api/stream/${youtubeId}`, 'broken local copy can fall back online');
+  engine.dispose();
+});
+
+test('ordinary playback reuses a ready next deck without requesting its audio again', async () => {
+  const { engine, decks, switches } = setup();
+  engine.configure(false, 6, 0.7);
+  engine.load('abcdefghijk', true);
+  await new Promise(resolve => setImmediate(resolve));
+  engine.preload('lmnopqrstuv');
+  const loads = decks[1].loadCount;
+  assert.equal(decks[1].src, '/api/stream/lmnopqrstuv');
+  engine.load('lmnopqrstuv', true, true);
+  assert.equal(engine.trackId, 'lmnopqrstuv');
+  assert.deepEqual(switches, ['lmnopqrstuv']);
+  assert.equal(decks[1].loadCount, loads, 'do not reload prebuffered next song');
+  assert.equal(engine.isPlaying, true);
+  assert.equal(decks[1].volume, 0.7);
   engine.dispose();
 });
 

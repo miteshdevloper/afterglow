@@ -10,6 +10,8 @@ import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import ReactiveVisual, { type VisualMode } from './ReactiveVisual';
 import { colorFromArtwork, type ArtworkColor } from './artwork-color';
 import { DjEngine } from './dj-engine';
+import { nativeHaptic, nativeKeepAwake, nativeShell, pushNativeState } from './native';
+import './fonts.css';
 import './styles.css';
 
 type Track = { id: string; title: string; artist: string; duration: number; thumbnail: string; modifiedAt?: string; youtubeId?: string };
@@ -162,6 +164,8 @@ function App() {
   const focusCloseButton = useRef<HTMLButtonElement>(null);
   const focusRoot = useRef<HTMLDivElement>(null);
   const modalReturnFocus = useRef<HTMLElement | null>(null);
+  const nativeCommand = useRef<(command: string, value?: number) => void>(() => {});
+  const nativeBack = useRef<() => boolean>(() => false);
   useEffect(() => () => { saveJob.current?.stop(); saveJob.current = null; }, []);
 
   useEffect(() => { localStorage.setItem('afterglow:liked', JSON.stringify(liked)); }, [liked]);
@@ -273,6 +277,15 @@ function App() {
     };
     window.addEventListener('keydown', key);
     return () => { window.removeEventListener('keydown', key); if (beatFrame.current !== null) cancelAnimationFrame(beatFrame.current); void audioContext.current?.close(); };
+  }, []);
+  useEffect(() => {
+    // Lock-screen, headset and notification commands enter through this hook.
+    window.__afterglowNative = { command: (command, value) => nativeCommand.current(command, value) };
+    window.__afterglowBack = () => nativeBack.current();
+    return () => {
+      delete window.__afterglowNative;
+      delete window.__afterglowBack;
+    };
   }, []);
   useEffect(() => {
     if (!pickerTrack && !actionTrack && !mobilePlayerOpen && !visualFullscreen) return;
@@ -528,6 +541,7 @@ function App() {
   };
 
   const togglePlay = () => {
+    nativeHaptic();
     enableAudioVisualization();
     if (!current) { playTrack(featured[0]); return; }
     if (status === 'error') { setCurrent(null); setTimeout(() => playTrack(current), 0); return; }
@@ -549,7 +563,7 @@ function App() {
     }
     return list[(cursor + 1) % list.length];
   };
-  prewarmHandler.current = () => engine.current?.preload(djEnabled && currentRef.current ? nextTrack()?.id || null : null);
+  prewarmHandler.current = () => engine.current?.preload(currentRef.current ? nextTrack()?.id || null : null);
   const next = () => {
     const track = nextTrack();
     if (track) {
@@ -567,6 +581,47 @@ function App() {
     const index = list.findIndex(item => item.id === currentRef.current?.id);
     playTrack(list[((index < 0 ? sourceCursor.current : index) - 1 + list.length) % list.length]);
   };
+
+  nativeCommand.current = (command, value) => {
+    if (command === 'play') {
+      if (engine.current && !engine.current.isPlaying && status === 'ready')
+        void engine.current.play().catch(() => setMessage('Press play again to start audio.'));
+    } else if (command === 'pause') engine.current?.pause();
+    else if (command === 'toggle') togglePlay();
+    else if (command === 'next') next();
+    else if (command === 'previous') previous();
+    else if (command === 'seek' && typeof value === 'number' && Number.isFinite(value))
+      engine.current?.seek(Math.max(0, value / 1000));
+    else if (command === 'stop') engine.current?.pause();
+  };
+  nativeBack.current = () => {
+    if (visualFullscreen) { setVisualFullscreen(false); return true; }
+    if (mobilePlayerOpen) { setMobilePlayerOpen(false); return true; }
+    if (pickerTrack) { setPickerTrack(null); return true; }
+    if (actionTrack) { setActionTrack(null); return true; }
+    if (playlistCreating) { setPlaylistCreating(false); return true; }
+    if (showMobileNav) { setShowMobileNav(false); return true; }
+    return false;
+  };
+  useEffect(() => {
+    if (!nativeShell) return;
+    const track = currentRef.current;
+    pushNativeState(track ? {
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      playing: playing || status === 'loading',
+      position: time,
+      duration,
+      canNext: !!nextTrack(),
+      canPrev: !!track,
+      artwork: /^[\w-]{11}$/.test(track.id) ? `https://i.ytimg.com/vi/${track.id}/hqdefault.jpg` : ''
+    } : null);
+  }, [current?.id, current?.title, current?.artist, playing, status, time, duration, queue.length, shuffle, localTracks]);
+  useEffect(() => {
+    nativeKeepAwake(visualFullscreen);
+    return () => nativeKeepAwake(false);
+  }, [visualFullscreen]);
 
   const toggleLike = (track: Track) => setLiked(items =>
     items.some(x => x.id === track.id) ? items.filter(x => x.id !== track.id) : [track, ...items]

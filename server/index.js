@@ -8,6 +8,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { performance } from 'node:perf_hooks';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const legacyMusicDir = path.join(root, 'after glow audio');
@@ -25,6 +26,50 @@ const videoId = /^[\w-]{11}$/;
 const port = Number(process.env.PORT || 4173);
 const audioExt = /\.(mp3|m4a|aac|ogg|opus|wav|flac|webm)$/i;
 const maxUpload = 250 * 1024 * 1024;
+
+// A small shared queue prevents bursts of searches or explicit prefetch requests
+// from launching one yt-dlp process per ID. The pending list is bounded too.
+export function createPrefetchQueue(resolve, { concurrency = 2, maxPending = 12 } = {}) {
+  const pending = [];
+  const scheduled = new Set();
+  let active = 0;
+  function pump() {
+    while (active < concurrency && pending.length) {
+      const id = pending.shift();
+      active++;
+      Promise.resolve().then(() => resolve(id)).catch(() => {
+        // Prefetch is best effort; playback will retry if resolution failed.
+      }).finally(() => {
+        active--;
+        scheduled.delete(id);
+        pump();
+      });
+    }
+  }
+  return {
+    enqueue(id, priority = false) {
+      if (scheduled.has(id)) return true;
+      if (pending.length >= maxPending) return false;
+      scheduled.add(id);
+      if (priority) pending.unshift(id);
+      else pending.push(id);
+      pump();
+      return true;
+    }
+  };
+}
+
+export function likelyPrefetchIds(tracks, limit = 2) {
+  const ids = [];
+  const seen = new Set();
+  for (const track of tracks) {
+    if (!videoId.test(track?.id) || seen.has(track.id)) continue;
+    seen.add(track.id);
+    ids.push(track.id);
+    if (ids.length === limit) break;
+  }
+  return ids;
+}
 
 app.disable('x-powered-by');
 app.use(express.json({ limit: '64mb' }));
@@ -264,12 +309,17 @@ app.get('/api/search', async (req, res) => {
   if (q.length < 2) return res.status(400).json({ error: 'Enter at least two characters.' });
   try {
     const cached = searches.get(q.toLowerCase());
-    if (cached && Date.now() - cached.time < 600000) return res.json({ tracks: cached.tracks });
+    if (cached && Date.now() - cached.time < 600000) {
+      res.json({ tracks: cached.tracks });
+      prefetchSearchResults(cached.tracks);
+      return;
+    }
     const raw = await run(['--flat-playlist', '--dump-single-json', '--skip-download', '--no-warnings', `ytsearch18:${q}`], 60000);
-    const tracks = JSON.parse(raw).entries.filter(entry => videoId.test(entry.id)).map(song);
+    const tracks = JSON.parse(raw).entries.filter(entry => entry && videoId.test(entry.id)).map(song);
     searches.set(q.toLowerCase(), { time: Date.now(), tracks });
     if (searches.size > 100) searches.delete(searches.keys().next().value);
     res.json({ tracks });
+    prefetchSearchResults(tracks);
   } catch (error) { res.status(502).json({ error: error.message }); }
 });
 
@@ -451,24 +501,53 @@ async function resolveAudio(id, refresh = false) {
   try { return await pending; } finally { resolving.delete(id); }
 }
 
+const prefetchQueue = createPrefetchQueue(id => resolveAudio(id));
+function enqueuePrefetch(id, priority = false) {
+  if (streams.get(id)?.expires > Date.now() + 60000) return true;
+  return prefetchQueue.enqueue(id, priority);
+}
+function prefetchSearchResults(tracks) {
+  for (const id of likelyPrefetchIds(tracks)) enqueuePrefetch(id);
+}
+
 app.post('/api/prefetch/:id', (req, res) => {
   const id = req.params.id;
   if (!videoId.test(id)) return res.status(400).json({ error: 'Invalid video ID.' });
-  void resolveAudio(id).catch(() => {}); // Resolution only; no upstream audio request.
+  if (!enqueuePrefetch(id, true))
+    return res.status(429).json({ error: 'Prefetch queue is full. Try again later.' });
   res.status(202).json({ ok: true });
 });
 
-async function relayAudio(req, res, download = false) {
+// Durations measure time until upstream response headers, not the audio transfer.
+export async function relayAudio(req, res, download = false, resolve = resolveAudio, requestUpstream = fetch) {
   const id = req.params.id;
   if (!videoId.test(id)) return res.status(400).json({ error: 'Invalid video ID.' });
+  let cache = streams.get(id)?.expires > Date.now() + 60000 ? 'hit' : 'miss';
+  let resolveMs = 0;
+  let upstreamMs = 0;
+  const timing = () => res.set('Server-Timing',
+    `media-resolve;dur=${resolveMs.toFixed(1)};desc="cache-${cache}", upstream-response;dur=${upstreamMs.toFixed(1)}`);
+  const resolveSource = async refresh => {
+    if (refresh) cache = 'miss';
+    const start = performance.now();
+    try { return await resolve(id, refresh); }
+    finally { resolveMs += performance.now() - start; }
+  };
+  const fetchSource = async (url, headers) => {
+    const start = performance.now();
+    try { return await requestUpstream(url, { headers }); }
+    finally { upstreamMs += performance.now() - start; }
+  };
   try {
-    let source = await resolveAudio(id);
+    let source = await resolveSource(false);
     const headers = { 'User-Agent': 'Mozilla/5.0', ...(req.headers.range ? { Range: req.headers.range } : {}) };
-    let upstream = await fetch(source.url, { headers });
+    let upstream = await fetchSource(source.url, headers);
     if (upstream.status === 403 || upstream.status === 410) {
-      source = await resolveAudio(id, true);
-      upstream = await fetch(source.url, { headers });
+      await upstream.body?.cancel();
+      source = await resolveSource(true);
+      upstream = await fetchSource(source.url, headers);
     }
+    timing();
     if (![200, 206, 416].includes(upstream.status) || !upstream.body)
       return res.status(502).json({ error: `Audio source returned ${upstream.status}. Try again.` });
     const mime = upstream.headers.get('content-type') || 'audio/mp4';
@@ -487,7 +566,10 @@ async function relayAudio(req, res, download = false) {
     stream.on('error', () => { if (!res.headersSent) res.status(502); res.end(); });
     stream.pipe(res);
   } catch (error) {
-    if (!res.headersSent) res.status(502).json({ error: error.message || 'Audio unavailable.' });
+    if (!res.headersSent) {
+      timing();
+      res.status(502).json({ error: error.message || 'Audio unavailable.' });
+    }
     else res.end();
   }
 }

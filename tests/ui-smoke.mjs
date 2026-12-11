@@ -44,7 +44,7 @@ try {
   await page.getByRole('button', { name: 'Open Offline mix' }).click();
   await page.getByRole('button', { name: 'Play playlist in order' }).click();
   await page.waitForFunction(id => [...document.querySelectorAll('audio')]
-    .some(audio => audio.currentSrc.includes(id)), local[1], { timeout: 12000 });
+    .some(audio => audio.currentSrc.includes(id) && !audio.paused && audio.currentTime > 0), local[1], { timeout: 12000 });
   assert(localRequests.some(path => path.endsWith(local[0])), 'first song must use its offline file');
   assert(localRequests.some(path => path.endsWith(local[1])), 'next song must auto-advance to the next offline file');
   assert.equal(streamRequests, 0, 'no YouTube stream when local files exist');

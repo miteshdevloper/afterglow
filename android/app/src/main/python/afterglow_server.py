@@ -33,6 +33,11 @@ _lock = threading.RLock()
 _quickjs_path = None
 _resolving = {}
 _resolver_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="AfterGlowAudio")
+_warm_failures = {}
+_warm_active = None
+_foreground = 0
+WARM_CANDIDATES = 3  # Only consider the top few valid search results.
+WARM_RETRY_SECONDS = 120
 _progress = {}
 
 
@@ -120,45 +125,92 @@ def _resolve_source(vid):
         expiry = 0
     with _lock:
         _cache[vid] = (url, ext, expiry if expiry > time.time() else time.time() + 900)
+        if len(_cache) > 128:
+            _cache.pop(next(iter(_cache)))
     return url, ext
 
 
-def source_for(vid, refresh=False):
+def source_for(vid, refresh=False, timing=None):
+    global _foreground
+    started = time.monotonic()
     with _lock:
         cached = _cache.get(vid)
         if not refresh and cached and cached[2] > time.time() + 60:
+            if timing is not None:
+                timing.update(cache="hit", resolve_ms=0)
             return cached[:2]
         future = _resolving.get(vid)
         if future is None or (refresh and future.done()):
             future = _resolver_pool.submit(_resolve_source, vid)
             _resolving[vid] = future
+            state = "refresh" if refresh else "miss"
+        else:
+            state = "inflight"
+        _foreground += 1
+    if timing is not None:
+        timing["cache"] = state
     try:
         return future.result(timeout=65)
     finally:
+        if timing is not None:
+            timing["resolve_ms"] = round((time.monotonic() - started) * 1000)
         with _lock:
+            _foreground -= 1
             if _resolving.get(vid) is future and future.done():
                 _resolving.pop(vid, None)
 
 
-def prefetch_first(entries):
-    # Warm just one likely selection. A second worker remains free if the
-    # listener selects another result; warming the whole page wastes bandwidth.
-    for entry in entries:
-        vid = entry.get("id", "") if entry else ""
-        if VIDEO.fullmatch(vid):
-            with _lock:
-                cached = _cache.get(vid)
-                if not cached or cached[2] <= time.time() + 60:
-                    if vid not in _resolving:
-                        _resolving[vid] = _resolver_pool.submit(_resolve_source, vid)
-                        _resolving[vid].add_done_callback(lambda _, key=vid: forget_resolution(key))
-            break
-
-
-def forget_resolution(vid):
+def forget_resolution(vid, future):
+    global _warm_active
     with _lock:
-        if vid in _resolving and _resolving[vid].done():
+        if _warm_active is future:
+            _warm_active = None
+        if _resolving.get(vid) is future:
             _resolving.pop(vid, None)
+        if future.exception() is not None:
+            _warm_failures[vid] = time.monotonic()
+            if len(_warm_failures) > 128:
+                _warm_failures.pop(next(iter(_warm_failures)))
+        else:
+            _warm_failures.pop(vid, None)
+
+
+def prefetch_first(entries, music=None):
+    """Try one of the top three unsaved tracks. Return scheduled, cached or busy.
+
+    Only one speculative job can run; the other executor worker stays available
+    for a foreground playback request. No background queue is created.
+    """
+    global _warm_active
+    saved = {track["youtubeId"] for track in library(music)} if music is not None else set()
+    seen = set()
+    cached_candidate = False
+    for entry in entries:
+        vid = entry.get("id", "") if isinstance(entry, dict) else ""
+        if not isinstance(vid, str) or not VIDEO.fullmatch(vid) or vid in seen:
+            continue
+        seen.add(vid)
+        if len(seen) > WARM_CANDIDATES:
+            break
+        if vid in saved:
+            continue
+        with _lock:
+            cached = _cache.get(vid)
+            if cached and cached[2] > time.time() + 60:
+                cached_candidate = True
+                continue
+            if vid in _resolving:
+                return "scheduled"  # Already resolving, no duplicate YouTube call.
+            if time.monotonic() - _warm_failures.get(vid, float("-inf")) < WARM_RETRY_SECONDS:
+                continue
+            if _warm_active is None and _foreground == 0:
+                future = _resolver_pool.submit(_resolve_source, vid)
+                _resolving[vid] = future
+                _warm_active = future
+                future.add_done_callback(lambda done, key=vid: forget_resolution(key, done))
+                return "scheduled"
+            return "busy"
+    return "cached" if cached_candidate else "busy"
 
 
 def set_progress(vid, phase, downloaded=0, total=None):
@@ -368,7 +420,7 @@ class Handler(BaseHTTPRequestHandler):
                                                    skip_download=True)) as ydl:
                     entries = ydl.extract_info(f"ytsearch18:{text}", download=False).get("entries", [])
                 self.json_response(200, {"tracks": [song(e) for e in entries if e and VIDEO.fullmatch(e.get("id", ""))]})
-                prefetch_first(entries)
+                prefetch_first(entries, self.music)
             elif path == "/api/recommendations":
                 seed = query.get("seed", [""])[0]
                 if not (VIDEO.fullmatch(seed) or LOCAL.fullmatch(seed)):
@@ -494,20 +546,33 @@ class Handler(BaseHTTPRequestHandler):
                 remaining -= len(data)
 
     def stream_video(self, vid, download):
-        url, ext = source_for(vid)
+        started = time.monotonic()
+        timing = {}
+        url, ext = source_for(vid, timing=timing)
+        upstream_started = time.monotonic()
         try:
-            response = upstream(url, self.headers.get("Range"))
-        except urllib.error.HTTPError as exc:
-            if exc.code in (403, 410):
-                url, ext = source_for(vid, refresh=True)
+            try:
                 response = upstream(url, self.headers.get("Range"))
-            elif exc.code == 416:
-                response = exc
-            else:
-                raise
+            except urllib.error.HTTPError as exc:
+                if exc.code in (403, 410):
+                    url, ext = source_for(vid, refresh=True, timing=timing)
+                    upstream_started = time.monotonic()
+                    response = upstream(url, self.headers.get("Range"))
+                elif exc.code == 416:
+                    response = exc
+                else:
+                    raise
+        except urllib.error.URLError:
+            # urllib's exception text may contain a signed upstream URL.
+            return self.error(502, "Audio source unavailable.")
         with response:
             if response.status not in (200, 206, 416):
                 return self.error(502, "Audio source unavailable.")
+            upstream_ms = round((time.monotonic() - upstream_started) * 1000)
+            # Read the first byte before sending headers so time-to-first-byte
+            # includes the upstream's initial response body, not just its headers.
+            first = response.read(1) if response.status != 416 else b""
+            first_byte_ms = round((time.monotonic() - started) * 1000) if first else None
             self.send_response(response.status)
             for key in ("Content-Length", "Content-Range"):
                 if response.headers.get(key):
@@ -515,6 +580,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", response.headers.get("Content-Type", MIMES.get("." + ext, "audio/mp4")))
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-AfterGlow-Source-Cache", timing.get("cache", "unknown"))
+            self.send_header("X-AfterGlow-Resolve-Ms", str(timing.get("resolve_ms", 0)))
+            self.send_header("X-AfterGlow-Upstream-Ms", str(upstream_ms))
+            if first_byte_ms is not None:
+                self.send_header("X-AfterGlow-First-Byte-Ms", str(first_byte_ms))
             if download:
                 self.send_header("Content-Disposition", f'attachment; filename="afterglow-{vid}.{ext}"')
             # Unknown upstream size: close connection at EOF so WebView detects completion.
@@ -522,6 +592,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Connection", "close")
                 self.close_connection = True
             self.end_headers()
+            if first:
+                self.wfile.write(first)
             while True:
                 chunk = response.read(65536)
                 if not chunk:
@@ -622,8 +694,10 @@ class Handler(BaseHTTPRequestHandler):
                 vid = path.removeprefix("/api/prefetch/")
                 if not VIDEO.fullmatch(vid):
                     return self.error(400, "Invalid video ID.")
-                prefetch_first([{"id": vid}])
-                self.json_response(202, {"ok": True})
+                outcome = prefetch_first([{"id": vid}], self.music)
+                if outcome == "busy":
+                    return self.error(429, "Prefetch is busy or temporarily unavailable; try again later.")
+                self.json_response(200 if outcome == "cached" else 202, {"ok": True})
             else:
                 self.error(404, "Unknown endpoint.")
         except PermissionError as exc:
