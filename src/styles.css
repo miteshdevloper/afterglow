@@ -407,3 +407,125 @@
 @media(prefers-reduced-motion:reduce){
   .ipod-wheel,.ipod-wheel .wheel-select{transition:none}
 }
+
+/* Steel iPod: the mobile library is the screen, not a dark dashboard.
+   This block follows the older mobile/theme rules deliberately. */
+@media(max-width:700px){
+  .app-shell,.main-content{background:#d1d3d1;color:#242b2b}
+  .topbar{
+    height:calc(108px + env(safe-area-inset-top,0px));
+    background:linear-gradient(180deg,#fafbfa 0%,#d4d6d5 43%,#a9afae 100%);
+    border-bottom:1px solid #7c8382;
+    box-shadow:inset 0 1px #fff,0 2px 5px #505a5729;
+  }
+  .native-shell .topbar{height:108px}
+  .mobile-menu{background:linear-gradient(#f9faf8,#bfc4c1);border-color:#858e8a;color:#283332;box-shadow:inset 0 1px #fff,0 1px 2px #5558}
+  .ipod-title{color:#242d2e}
+  .ipod-title span{color:#556e77}
+  .search-box{background:#fbfcf9;border:1px solid #808c86;box-shadow:inset 0 2px 4px #35423a24,0 1px #fff8;color:#46554b}
+  .search-box:focus-within{border-color:#406b80}
+  .search-submit{background:linear-gradient(#747d7d,#384648);color:#fff}
+  .page-content{padding:0 12px 25px}
+  .app-shell.view-discover .hero,.app-shell.view-discover .eyebrow{display:none}
+  .content-grid,.app-shell:not(.view-discover) .content-grid{padding-top:12px}
+  .section-heading{margin:0 2px 9px;align-items:center;gap:8px}
+  .section-heading h2{margin:2px 0 1px;font-size:23px;color:#202c2e}
+  .section-heading p{font-size:11px;color:#46585c}
+  .section-kicker,.track-count{color:#41575c}
+  .track-count{display:block;font-size:9px;color:#445b60}
+  .track-list{
+    overflow:hidden;border:1px solid #818c8b;border-radius:8px;
+    background:linear-gradient(110deg,#f7faf6,#ecf1ec);
+    box-shadow:inset 0 1px #fff,0 2px 5px #4d5c5833;
+  }
+  .track-list .list-header{display:none}
+  .track-list .track-row,.track-list .track-row:has(.track-reorder){
+    grid-template-columns:minmax(0,1fr) 44px;
+    min-height:64px;padding:0 4px 0 0;border:0;border-radius:0;
+    background:transparent;color:#1f292b;
+  }
+  .track-list .track-row + .track-row{border-top:1px solid #bcc7c1}
+  .track-list .track-row:nth-child(2n+1){background:#e2eae4}
+  .track-list .track-row.active,.track-list .track-row.active:nth-child(2n+1){
+    background:linear-gradient(#617b86,#385a69);color:#fff;
+  }
+  .track-list .track-row:active:not(.active){background:#cbdcd2}
+  .track-list .row-main{min-width:0;min-height:64px;padding:5px 2px 5px 7px;gap:10px}
+  .track-list .track-number{width:22px;font-size:11px;color:#5c7276}
+  .track-list .track-row.active .track-number{color:#fff}
+  .track-list .tiny-bars i{background:currentColor}
+  .track-list .row-art{width:39px;height:39px;border-radius:3px;background:#c8d5cb}
+  .track-list .row-art:has(svg){color:#2f4c55;background:#d4e2d7}
+  .track-list .row-art-play{display:none}
+  .track-list .row-meta{gap:3px}
+  .track-list .row-meta strong,.track-list .track-row.active .row-meta strong{font-size:12px;color:inherit}
+  .track-list .row-meta small{color:#516366}
+  .track-list .track-row.active .row-meta small,.track-list .track-row.active .offline-badge{color:#e9f4ee}
+  .track-list .row-duration,.track-list .row-action:not(.track-more-action){display:none}
+  .track-list .track-more-action{
+    display:grid;place-items:center;grid-column:2;width:44px;height:48px;opacity:1;
+    border-radius:6px;background:transparent;color:#344c54;
+    font-size:16px;font-weight:800;letter-spacing:1px;
+  }
+  .track-list .track-row.active .track-more-action{color:#fff;background:#ffffff1a}
+  .track-list .track-reorder{grid-column:1/-1;grid-row:2;justify-self:end;margin:-2px 4px 5px 0;flex-direction:row}
+  .track-list .track-row:has(.track-reorder) .row-main{grid-column:1;grid-row:1}
+  .track-list .track-row:has(.track-reorder) .track-more-action{grid-row:1}
+  .track-list .track-reorder button{width:44px;min-height:32px;color:#264451;background:#cfdad4;border-color:#9caea5}
+  .track-list .track-row.active .track-reorder button{background:#71909b;color:#fff}
+  .track-action-sheet{background:#ecf0eb;color:#243235;border:1px solid #899995;box-shadow:0 -9px 36px #15232066}
+  .track-action-sheet h3{color:#223137}
+  .track-action-sheet button{color:#243c45;background:#dce7e0;border-color:#a8b9ae}
+  .track-action-sheet button:last-child{color:#334d56}
+  .explore-more{color:#274d62}
+  .library-tools{gap:7px}
+  .library-tools>label,.library-tools select,.folder-location{background:#edf2ed;border-color:#8b9993;color:#243438}
+  .library-tools input{color:#1c2d30}
+  .layout-switch{background:#b7c3be;border:1px solid #879590}
+  .layout-switch button{color:#334a50}
+  .layout-switch button.selected{color:#fff;background:#416578}
+  .liked-tools>span{color:#405b5e}
+  .local-actions .import-button,.playlist-create .import-button,.dj-playlist-controls .import-button{background:linear-gradient(#f9faf6,#cdd9d0);color:#243c45;border-color:#82968a;box-shadow:inset 0 1px #fff}
+  .refresh-button{color:#315366}
+  .folder-location button{background:#bacdc2;color:#253b45}
+  .playlist-grid{grid-template-columns:1fr;gap:0;background:#f5f8f4;border:1px solid #85918d;border-radius:8px;overflow:hidden}
+  .playlist-card{display:flex;align-items:center;gap:10px;padding:6px;border:0;border-radius:0;background:transparent;box-shadow:none}
+  .playlist-card + .playlist-card{border-top:1px solid #bfcac4}
+  .playlist-cover{width:48px;height:48px;flex:none}
+  .playlist-cover-index{display:none}
+  .playlist-card-info{flex:1;min-width:0;color:#233236}
+  .playlist-card-info button{color:#253941}
+  .playlist-card-info small{color:#526365}
+  .empty-state{background:#edf3ed;border:1px solid #9caea3;color:#3a5355}
+  .empty-state strong{color:#233535}
+  .empty-state span{color:#485e5c}
+  .recommendations-panel{margin-top:14px;padding:12px;border:1px solid #919f98;border-radius:8px;background:#eaf0ea;box-shadow:none}
+  .recommendations-panel h3,.recommendation-item>span{color:#27383c}
+  .recommendations-panel>p{color:#536662}
+  .recommendation-item{background:#f6f9f5;border-color:#c6d1ca}
+  .recommendation-item button{background:#d6e2da;color:#254252;border-color:#9cab9f}
+  .player-bar{background:linear-gradient(#f6f7f4,#c0c7c4);border-color:#808d8b;color:#263439;box-shadow:0 -2px 9px #3f52524d}
+  .player-meta strong{color:#202b2f}
+  .player-meta span{color:#4c6264}
+  .player-art{background:#c3d4ca;color:#344d4d}
+  .main-play{background:linear-gradient(#748489,#324852);color:#fff;box-shadow:inset 0 1px #ffffff8a}
+  .mobile-tabs{background:linear-gradient(#dee2de,#aeb6b4);border-color:#788583;box-shadow:inset 0 1px #fff9}
+  .mobile-tabs button{color:#35494c}
+  .mobile-tabs button.selected{color:#fff;background:linear-gradient(#728995,#395969);box-shadow:inset 0 1px #b4c7cb}
+  .mobile-now-playing{background:linear-gradient(120deg,#f5f6f4 0%,#c3c8c6 35%,#e3e6e2 65%,#9ba6a7 100%);color:#263539}
+  .mobile-reactive-shell{background:linear-gradient(145deg,#aeb6b1,#f1f3ee 50%,#929d99);border-color:#a3ada9;box-shadow:inset 0 1px #fff,0 7px 18px #48555355}
+  .mobile-reactive{background:#dae6dd}
+  .mobile-now-details h2{color:#1d3035}
+  .ipod-wheel{background:linear-gradient(140deg,#f9faf8,#c3c9c6 52%,#e8ebe7 77%,#9ba6a6);border:2px solid #7d8c8b;box-shadow:inset 0 2px 3px #fff,inset 0 -3px 8px #687a7899,0 6px 14px #4c595766}
+  .ipod-wheel button{color:#3b5055}
+  .ipod-wheel .wheel-select{background:linear-gradient(145deg,#94a4a7,#334b55 66%,#213a45);color:#fff}
+  .ipod-actions button{color:#304954}
+  .ipod-actions .control-on{background:#a8c0bc;color:#1d3c47!important}
+  .page-footer{color:#41585b;border-color:#9daaa6}
+  .toast{background:#e9efea;color:#233b40;border-color:#8ca69b}
+  .toast button{color:#233b40}
+}
+@media(max-width:360px){
+  .track-list .track-row,.track-list .track-row:has(.track-reorder){grid-template-columns:minmax(0,1fr) 44px}
+  .track-list .track-row .row-action{width:44px}
+}

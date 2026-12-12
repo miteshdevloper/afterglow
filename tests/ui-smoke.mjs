@@ -40,8 +40,15 @@ const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 try {
   await page.goto(process.env.TEST_URL || 'http://127.0.0.1:4173', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'More actions for Blinding Lights' }).click();
+  await page.getByRole('dialog', { name: 'Actions for Blinding Lights' }).getByRole('button', { name: 'Add to favorites' }).click();
+  await page.locator('.mobile-tabs').getByRole('button', { name: 'Liked' }).click();
+  await page.getByRole('button', { name: 'Play Blinding Lights by The Weeknd' }).waitFor();
   await page.locator('.mobile-tabs').getByRole('button', { name: 'Playlists' }).click();
   await page.getByRole('button', { name: 'Open Offline mix' }).click();
+  await page.getByRole('button', { name: 'More actions for Offline song 1' }).click();
+  await page.getByRole('dialog', { name: 'Actions for Offline song 1' }).getByRole('button', { name: 'Remove from playlist' }).waitFor();
+  await page.getByRole('dialog', { name: 'Actions for Offline song 1' }).getByRole('button', { name: 'Cancel' }).click();
   await page.getByRole('button', { name: 'Play playlist in order' }).click();
   await page.waitForFunction(id => [...document.querySelectorAll('audio')]
     .some(audio => audio.currentSrc.includes(id) && !audio.paused && audio.currentTime > 0), local[1], { timeout: 12000 });
@@ -55,7 +62,7 @@ try {
   await page.getByRole('group', { name: 'Player controls' }).getByRole('button', { name: /^(Play|Pause)$/ }).waitFor();
   await page.getByRole('group', { name: 'Player controls' }).getByRole('button', { name: 'Close player' }).click();
   await page.getByRole('group', { name: 'Player controls' }).waitFor({ state: 'hidden' });
-  console.log('PASS: mobile offline playlist, iPod player controls, no horizontal overflow or page errors');
+  console.log('PASS: steel song picker actions, mobile offline playlist, player controls, no horizontal overflow or page errors');
 } catch (error) {
   console.error('UI state:', await page.locator('.track-row').allTextContents(),
     'audio:', await page.locator('audio').evaluateAll(nodes => nodes.map(node =>

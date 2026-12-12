@@ -95,6 +95,13 @@ function App() {
   const [sortMode, setSortMode] = useState<SortMode>('recent');
   const [libraryLayout, setLibraryLayout] = useState<'grid' | 'list'>(() => {
     const saved = localStorage.getItem('afterglow:library-layout');
+    // Existing mobile installs defaulted to a busy card grid. Start the new
+    // song picker in list mode once, then respect whatever the listener picks.
+    if (window.matchMedia('(max-width:700px)').matches && !localStorage.getItem('afterglow:steel-picker')) {
+      localStorage.setItem('afterglow:steel-picker', '1');
+      localStorage.setItem('afterglow:library-layout', 'list');
+      return 'list';
+    }
     return saved === 'grid' || saved === 'list' ? saved : window.matchMedia('(max-width:700px)').matches ? 'list' : 'grid';
   });
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
@@ -982,7 +989,7 @@ function App() {
           {playlistCreating ? <form className="picker-create" onSubmit={event => { event.preventDefault(); createPlaylist(); }}><input autoFocus maxLength={80} placeholder="Playlist name" aria-label="New playlist name" value={newPlaylistName} onChange={event => setNewPlaylistName(event.target.value)}/><button disabled={!newPlaylistName.trim()} type="submit">Create & add</button></form> : <button className="picker-new" onClick={() => setPlaylistCreating(true)}><Plus size={19}/> Make a new playlist</button>}
         </motion.div>
       </motion.div>}</AnimatePresence>
-      {actionTrack && <div className="track-action-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setActionTrack(null); }}><div className="track-action-sheet" role="dialog" aria-modal="true" aria-label={`Actions for ${actionTrack.title}`}><h3>{actionTrack.title}</h3><button onClick={() => { playNext(actionTrack); setActionTrack(null); }}>Play next</button><button onClick={() => { addQueue(actionTrack); setActionTrack(null); }}>Add to queue</button><button onClick={() => { setPickerTrack(actionTrack); setActionTrack(null); }}>Add to playlist</button>{view === 'queue' && <button onClick={() => { setQueue(items => items.filter(item => item.id !== actionTrack.id)); setActionTrack(null); }}>Remove from queue</button>}{view === 'playlists' && activePlaylist && <button onClick={() => { removeFromPlaylist(actionTrack.id); setActionTrack(null); }}>Remove from playlist</button>}{view === 'local' && <button onClick={() => { void removeLocal(actionTrack); setActionTrack(null); }}>Delete local file</button>}<button onClick={() => setActionTrack(null)}>Cancel</button></div></div>}
+      {actionTrack && <div className="track-action-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setActionTrack(null); }}><div className="track-action-sheet" role="dialog" aria-modal="true" aria-label={`Actions for ${actionTrack.title}`}><h3>{actionTrack.title}</h3><button onClick={() => { toggleLike(actionTrack); setActionTrack(null); }}>{liked.some(item => item.id === actionTrack.id) ? 'Remove from favorites' : 'Add to favorites'}</button><button onClick={() => { playNext(actionTrack); setActionTrack(null); }}>Play next</button><button onClick={() => { addQueue(actionTrack); setActionTrack(null); }}>Add to queue</button><button onClick={() => { setPickerTrack(actionTrack); setActionTrack(null); }}>Add to playlist</button>{view === 'queue' && <button onClick={() => { setQueue(items => items.filter(item => item.id !== actionTrack.id)); setActionTrack(null); }}>Remove from queue</button>}{view === 'playlists' && activePlaylist && <button onClick={() => { removeFromPlaylist(actionTrack.id); setActionTrack(null); }}>Remove from playlist</button>}{view === 'local' && <button onClick={() => { void removeLocal(actionTrack); setActionTrack(null); }}>Delete local file</button>}<button onClick={() => setActionTrack(null)}>Cancel</button></div></div>}
       <audio ref={audio} preload="metadata"/>
       <audio ref={secondAudio} preload="metadata"/>
       <AnimatePresence>{message && <motion.div className="toast" role="status" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 10 }}><span>{message}</span><button onClick={() => setMessage('')} aria-label="Dismiss notification"><X size={17}/></button></motion.div>}</AnimatePresence>
