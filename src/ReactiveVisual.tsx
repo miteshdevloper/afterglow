@@ -107,7 +107,7 @@ function ReactiveVisual({ thumbnail, title, playing, mode, onModeChange, onMaxim
           </motion.div>
         )}
       </AnimatePresence>
-      <div className="visual-chrome"><span className="visual-live"><span/>{playing ? 'FEEL THE FREQUENCY' : 'WAITING FOR THE BEAT'}</span><span className="visual-chrome-right"><span className="visual-track-name">{title}</span>{onMaximize && <button type="button" className="visual-maximize" onClick={onMaximize} aria-label="Maximize visual" title="Fullscreen listening mode"><Maximize2 size={17}/></button>}</span></div>
+      <div className="visual-chrome"><span className="visual-live"><span/>{playing ? 'PLAYING' : 'READY'}</span><span className="visual-chrome-right"><span className="visual-track-name">{title}</span>{onMaximize && <button type="button" className="visual-maximize" onClick={onMaximize} aria-label="Maximize visual" title="Fullscreen listening mode"><Maximize2 size={17}/></button>}</span></div>
       <div className="visual-modes" role="group" aria-label="Visual style">
         <button className={mode === 'wave' ? 'active' : ''} type="button" onClick={() => onModeChange('wave')} aria-pressed={mode === 'wave'} aria-label="Show soundwave visual"><AudioWaveform size={15}/> Wave</button>
         <button className={mode === 'art' ? 'active' : ''} type="button" onClick={() => onModeChange('art')} aria-pressed={mode === 'art'} aria-label="Show reactive artwork"><Disc3 size={15}/> Artwork</button>

@@ -9,11 +9,13 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.animation.DecelerateInterpolator;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
@@ -51,6 +53,7 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
         configureWindow();
         registerBackCallback();
         loadingText = findViewById(R.id.loading_message);
+        animateSplash();
         PlaybackService.setListener(this);
         requestNotificationPermission();
         Executors.newSingleThreadExecutor().execute(() -> {
@@ -73,10 +76,29 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
             } catch (Exception error) {
                 Log.e("AfterGlow", "Startup failed", error);
                 runOnUiThread(() -> {
-                    if (loadingText != null) loadingText.setText("Could not start After Glow:\n" + error.getMessage());
+                    if (loadingText != null) {
+                        loadingText.setText("Could not start After Glow:\n" + error.getMessage());
+                        loadingText.setVisibility(View.VISIBLE);
+                    }
                 });
             }
         });
+    }
+
+    private void animateSplash() {
+        // The two letterforms part without delaying backend initialization or navigation.
+        // Android's Remove animations setting sets this scale to zero.
+        if (Settings.Global.getFloat(getContentResolver(),
+                Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f) return;
+        View left = findViewById(R.id.splash_left);
+        View right = findViewById(R.id.splash_right);
+        float density = getResources().getDisplayMetrics().density;
+        left.setTranslationX(12f * density);
+        right.setTranslationX(-12f * density);
+        left.animate().translationX(-4f * density).setDuration(480)
+            .setInterpolator(new DecelerateInterpolator()).start();
+        right.animate().translationX(4f * density).setDuration(480)
+            .setInterpolator(new DecelerateInterpolator()).start();
     }
 
     private void configureWindow() {

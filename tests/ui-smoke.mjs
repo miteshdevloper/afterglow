@@ -51,7 +51,11 @@ try {
   assert.equal(errors.length, 0, errors.join('\n'));
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
   assert.equal(overflow, false, 'mobile playlist should not overflow horizontally');
-  console.log('PASS: mobile playlist plays both downloaded tracks in order, never streams, no horizontal overflow or page errors');
+  await page.getByRole('button', { name: 'Open full-screen player' }).click();
+  await page.getByRole('group', { name: 'Player controls' }).getByRole('button', { name: /^(Play|Pause)$/ }).waitFor();
+  await page.getByRole('group', { name: 'Player controls' }).getByRole('button', { name: 'Close player' }).click();
+  await page.getByRole('group', { name: 'Player controls' }).waitFor({ state: 'hidden' });
+  console.log('PASS: mobile offline playlist, iPod player controls, no horizontal overflow or page errors');
 } catch (error) {
   console.error('UI state:', await page.locator('.track-row').allTextContents(),
     'audio:', await page.locator('audio').evaluateAll(nodes => nodes.map(node =>

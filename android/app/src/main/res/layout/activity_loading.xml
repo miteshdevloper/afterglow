@@ -8,40 +8,37 @@
     android:paddingLeft="28dp"
     android:paddingRight="28dp">
 
-    <ImageView
-        android:layout_width="72dp"
-        android:layout_height="72dp"
-        android:contentDescription="@string/app_name"
-        android:src="@drawable/splash_mark" />
-
-    <TextView
+    <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="18dp"
-        android:fontFamily="sans-serif-medium"
-        android:letterSpacing="-0.03"
-        android:text="@string/app_name"
-        android:textColor="#F5F2F0"
-        android:textSize="28sp" />
+        android:contentDescription="@string/splash_logo_description"
+        android:gravity="center"
+        android:importantForAccessibility="yes"
+        android:orientation="horizontal">
 
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:fontFamily="sans-serif-medium"
-        android:letterSpacing="0.28"
-        android:text="@string/studio_credit"
-        android:textColor="#C79AA6"
-        android:textSize="9sp" />
+        <ImageView
+            android:id="@+id/splash_left"
+            android:layout_width="48dp"
+            android:layout_height="88dp"
+            android:contentDescription="@null"
+            android:src="@drawable/splash_l" />
+
+        <ImageView
+            android:id="@+id/splash_right"
+            android:layout_width="48dp"
+            android:layout_height="88dp"
+            android:contentDescription="@null"
+            android:src="@drawable/splash_j" />
+    </LinearLayout>
 
     <TextView
         android:id="@+id/loading_message"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:alpha="0.62"
+        android:layout_marginTop="24dp"
         android:fontFamily="sans-serif"
-        android:text="@string/loading_message"
-        android:textColor="#C9BFC5"
-        android:textSize="12sp" />
+        android:gravity="center"
+        android:textColor="#E9DDE2"
+        android:textSize="14sp"
+        android:visibility="gone" />
 </LinearLayout>

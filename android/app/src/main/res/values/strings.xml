@@ -3,4 +3,5 @@
     <string name="app_name">after glow</string>
     <string name="loading_message">Warming up your library…</string>
     <string name="studio_credit">AN LJ STUDIO EXPERIENCE</string>
+    <string name="splash_logo_description">LJ</string>
 </resources>

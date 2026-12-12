@@ -93,7 +93,10 @@ function App() {
   const [localFolder, setLocalFolder] = useState('');
   const [localQuery, setLocalQuery] = useState('');
   const [sortMode, setSortMode] = useState<SortMode>('recent');
-  const [libraryLayout, setLibraryLayout] = useState<'grid' | 'list'>(() => localStorage.getItem('afterglow:library-layout') === 'list' ? 'list' : 'grid');
+  const [libraryLayout, setLibraryLayout] = useState<'grid' | 'list'>(() => {
+    const saved = localStorage.getItem('afterglow:library-layout');
+    return saved === 'grid' || saved === 'list' ? saved : window.matchMedia('(max-width:700px)').matches ? 'list' : 'grid';
+  });
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
   const [pickerTrack, setPickerTrack] = useState<Track | null>(null);
@@ -768,7 +771,7 @@ function App() {
   const visible = useMemo(() => (view === 'local')
     ? visibleUnsorted.filter(track => `${track.title} ${track.artist}`.toLowerCase().includes(localQuery.toLowerCase().trim())).sort((a, b) => sortMode === 'title' ? a.title.localeCompare(b.title) : sortMode === 'artist' ? a.artist.localeCompare(b.artist) : (Date.parse(b.modifiedAt || '') || 0) - (Date.parse(a.modifiedAt || '') || 0))
     : visibleUnsorted, [view, visibleUnsorted, activePlaylist, localQuery, sortMode]);
-  const title = view === 'liked' ? 'Your favorites' : view === 'queue' ? 'Up next' : view === 'local' ? 'Your local music' : view === 'playlists' ? activePlaylist?.name || 'Your playlists' : searchTerm ? `Results for “${searchTerm}”` : 'On repeat lately';
+  const title = view === 'liked' ? 'Favorites' : view === 'queue' ? 'Up next' : view === 'local' ? 'Local music' : view === 'playlists' ? activePlaylist?.name || 'Playlists' : searchTerm ? `Results for “${searchTerm}”` : 'Songs';
   const hero = current || featured[0];
   const heroImage = current?.id.startsWith('local-') ? featured[0].thumbnail : `https://i.ytimg.com/vi/${hero.id}/maxresdefault.jpg`;
 
@@ -834,7 +837,7 @@ function App() {
           {moods.map((mood, i) => <button key={mood} onClick={() => doSearch(mood)}><span className={`mood-dot mood-${i}`}/>{mood}<ArrowRight size={14}/></button>)}
         </div>
         <div className="sidebar-spacer"/>
-        <div className="side-note"><div className="note-icon"><Headphones size={21}/></div><strong>Just you and the music.</strong><p>No account. No clutter. Just press play and disappear for a while.</p></div>
+        <div className="side-note"><div className="note-icon"><Headphones size={21}/></div><strong>Your music, ready to play.</strong><p>Search online or play your saved tracks offline.</p></div>
         <div className="side-footer"><span className="online-dot"/> YOUR PERSONAL LISTENING SPACE</div>
       </aside>
 
@@ -842,6 +845,7 @@ function App() {
       <main className="main-content">
         <header className="topbar">
           <button className="mobile-menu" onClick={() => setShowMobileNav(true)} aria-label="Open menu"><ListMusic size={23}/></button>
+          <span className="ipod-title" aria-hidden="true">afterglow<span>.</span></span>
           <div className="breadcrumb"><span>YOUR SPACE</span><span className="slash">/</span><strong>{view === 'discover' ? 'Discover' : view === 'liked' ? 'Favorites' : view === 'local' ? 'Local music' : view === 'playlists' ? 'Playlists' : 'My queue'}</strong></div>
           <form className="search-box" onSubmit={event => { event.preventDefault(); void doSearch(); }}>
             <Search size={19} className="search-icon"/>
@@ -853,29 +857,28 @@ function App() {
         </header>
 
         <div className="page-content">
-          <div className="eyebrow"><span className="eyebrow-line"/> YOUR SOUNDTRACK STARTS HERE</div>
+          <div className="eyebrow"><span className="eyebrow-line"/> MUSIC</div>
           <section className="hero" aria-label="Featured music">
             <div className="hero-ambient" style={{ backgroundImage: `url("${heroImage}")` }}/>
             <div className="hero-grid"/>
             <div className="hero-copy">
-              <div className="hero-tag"><span className="pulse-dot"/> {current ? 'NOW IN YOUR ORBIT' : 'A LITTLE SOMETHING FOR YOU'}</div>
+              <div className="hero-tag">{current ? 'NOW PLAYING' : 'AFTERGLOW'}</div>
               <AnimatePresence mode="wait"><motion.div key={current?.id || 'welcome'} initial={reducedMotion ? false : { opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={reducedMotion ? undefined : { opacity: 0, y: -12 }} transition={{ duration: reducedMotion ? 0 : 0.32 }}>
-                <h1>{current ? <>Lost in<br/><em>{hero.title}.</em></> : <>Find your<br/><em>frequency.</em></>}</h1>
-                <p>{current ? `${hero.artist} on repeat. Let the outside world wait.` : 'The songs you love. The ones you haven’t found yet. All in one place, all yours.'}</p>
+                <h1 title={current?.title}>{current ? hero.title : 'Your music.'}</h1>
+                <p>{current ? hero.artist : 'Search, play, and keep your favorites offline.'}</p>
               </motion.div></AnimatePresence>
               <button className="hero-cta" onClick={() => current ? togglePlay() : playTrack(featured[0])}>
                 {current && playing ? <Pause size={17} fill="currentColor"/> : <Play size={17} fill="currentColor"/>}
-                {current && playing ? 'Pause the moment' : current ? 'Play this track' : 'Start listening'}
+                {current && playing ? 'Pause' : current ? 'Play' : 'Play music'}
                 <span className="cta-arrow"><ArrowRight size={17}/></span>
               </button>
-              <div className="hero-index"><span>01</span><div/><span>THE FEELING</span></div>
             </div>
             <ReactiveVisual className="hero-reactive" thumbnail={hero.thumbnail} title={hero.title} playing={playing} mode={visualMode} onModeChange={setVisualMode} onMaximize={openFullscreen} analyser={analyser} intensity={visualIntensity}/>
           </section>
 
           <div className="content-grid">
             <div className="library-column">
-              <div className="section-heading"><div>{view === 'playlists' && activePlaylist && <button className="playlist-back" onClick={() => setActivePlaylistId(null)}><ArrowLeft size={15}/> All playlists</button>}<div className="section-kicker">{view === 'playlists' ? 'CURATED BY YOU' : 'THE GOOD STUFF'}</div><h2>{title}</h2><p>{view === 'liked' ? 'The ones you kept close.' : view === 'queue' ? 'A little line-up of what comes next.' : view === 'local' ? 'Playing from your protected audio folder. Drop files there or import below.' : view === 'playlists' ? activePlaylist ? `${activePlaylist.tracks.length} tracks, one mood. Mix your YouTube finds and local songs.` : 'Your music, your order, your moments.' : searchTerm ? `${results.length} tracks found. Pick one and let it play.` : 'A few good places to start. The rest is yours to find.'}</p></div><span className="track-count">{view === 'playlists' && !activePlaylist ? `${playlists.length} PLAYLISTS` : `${String(visible.length).padStart(2, '0')} TRACKS`}</span></div>
+              <div className="section-heading"><div>{view === 'playlists' && activePlaylist && <button className="playlist-back" onClick={() => setActivePlaylistId(null)}><ArrowLeft size={15}/> All playlists</button>}<div className="section-kicker">{view === 'playlists' ? 'YOUR PLAYLISTS' : 'LIBRARY'}</div><h2>{title}</h2><p>{view === 'liked' ? 'Tracks you liked.' : view === 'queue' ? 'Songs coming up next.' : view === 'local' ? 'Saved and imported audio. Available offline.' : view === 'playlists' ? activePlaylist ? `${activePlaylist.tracks.length} tracks · YouTube and local audio.` : 'Make a playlist from your favorite tracks.' : searchTerm ? `${results.length} tracks found.` : 'Pick a track to play.'}</p></div><span className="track-count">{view === 'playlists' && !activePlaylist ? `${playlists.length} PLAYLISTS` : `${String(visible.length).padStart(2, '0')} TRACKS`}</span></div>
               {view === 'local' && localFolder && <div className="folder-location"><FolderOpen size={15}/><span title={localFolder}>{localFolder}</span><button onClick={() => navigator.clipboard.writeText(localFolder).then(() => setMessage('Folder path copied.')).catch(() => setMessage(localFolder))}>Copy path</button></div>}
               {view === 'local' && <div className="local-actions"><button className="import-button" disabled={importing} onClick={() => fileInput.current?.click()}>{importing ? <LoaderCircle size={17} className="spin"/> : <Plus size={17}/>} {importing ? 'Adding music…' : 'Add music to after glow audio'}</button><button className="refresh-button" onClick={() => void refreshLocal()}>Refresh folder</button></div>}
               {view === 'playlists' && activePlaylist && <div className="dj-playlist-controls"><button className="import-button" disabled={!activePlaylist.tracks.length} onClick={() => { if (activePlaylist.tracks.length) playTrack(activePlaylist.tracks[0], activePlaylist.tracks); }}><Play size={16}/> Play playlist in order</button><label><input type="checkbox" checked={djEnabled} onChange={event => setDjEnabled(event.target.checked)}/> DJ crossfade</label><label>Fade {djSeconds}s <input type="range" min="3" max="12" step="1" value={djSeconds} disabled={!djEnabled} aria-label="Playlist crossfade duration" onChange={event => setDjSeconds(Number(event.target.value))}/></label></div>}
@@ -902,7 +905,7 @@ function App() {
                 </div>)}</div> : <div className="track-list"><div className="list-header"><span>TRACK</span><span>TIME</span><span/><span/><span/></div>{visible.map((track, index) => <TrackRow key={track.id} track={track} index={index}/>)}</div> :
                   <div className="empty-state"><Music2 size={30}/><strong>It's quiet in here.</strong><span>{localQuery ? 'No tracks match that search.' : view === 'liked' ? 'Tap a heart on a song to save it here.' : view === 'queue' ? 'Add songs to your queue with the plus button.' : view === 'local' ? 'Put audio files in your local library, or use the add button above.' : view === 'playlists' ? 'Add tracks to this playlist from Discover or Local music.' : 'Try another search or paste a YouTube link.'}</span></div>}
               </>}
-              {view === 'discover' && !searchTerm && <button className="explore-more" onClick={() => doSearch('new indie music 2025')}>Go down the rabbit hole <ArrowRight size={18}/></button>}
+              {view === 'discover' && !searchTerm && <button className="explore-more" onClick={() => doSearch('new indie music 2025')}>Find more music <ArrowRight size={18}/></button>}
               {current && <section className="recommendations-panel" aria-label="Recommended songs"><h3>More like {current.title}</h3>{recommendationStatus === 'loading' && <p>Finding your next favorite…</p>}{recommendationStatus === 'error' && <p>Recommendations unavailable right now.</p>}<div className="recommendations-list">{recommendations.map(track => <div className="recommendation-item" key={track.id}><span>{track.thumbnail && <img src={track.thumbnail} alt="" loading="lazy"/>}{track.title} — {track.artist}</span><button onClick={() => playNext(track)}>Play next</button><button onClick={() => addQueue(track)}>Add to queue</button><button onClick={() => setPickerTrack(track)}>Add to playlist</button></div>)}</div></section>}
             </div>
             <aside className="right-column">
@@ -950,11 +953,18 @@ function App() {
       </nav>
       <AnimatePresence>
         {mobilePlayerOpen && <motion.div className="mobile-now-playing" role="dialog" aria-modal="true" aria-label="Now playing" initial={reducedMotion ? false : { y: '100%', opacity: .8 }} animate={{ y: 0, opacity: 1 }} exit={reducedMotion ? undefined : { y: '100%', opacity: .8 }} transition={reducedMotion ? { duration: 0 } : { type: 'spring', damping: 32, stiffness: 320 }}>
-          <div className="mobile-now-top"><button ref={closePlayerButton} onClick={() => setMobilePlayerOpen(false)} aria-label="Close player"><ChevronDown size={26}/></button><span>AFTERGLOW / NOW PLAYING</span><button onClick={() => { setMobilePlayerOpen(false); setView('queue'); }} aria-label="Open queue"><ListMusic size={21}/></button></div>
+          <div className="mobile-now-top"><button ref={closePlayerButton} onClick={() => setMobilePlayerOpen(false)} aria-label="Close player"><ChevronDown size={26}/></button><span>NOW PLAYING</span><button onClick={() => { setMobilePlayerOpen(false); setView('queue'); }} aria-label="Open queue"><ListMusic size={21}/></button></div>
           <motion.div layoutId={reducedMotion ? undefined : 'now-playing-art'} className="mobile-reactive-shell"><ReactiveVisual className="mobile-reactive" thumbnail={hero.thumbnail} title={hero.title} playing={playing} mode={visualMode} onModeChange={setVisualMode} onMaximize={openFullscreen} analyser={analyser} intensity={visualIntensity}/></motion.div>
-          <div className="mobile-now-details"><div><span className="section-kicker">YOUR CURRENT FREQUENCY</span><h2>{current?.title || 'Find your frequency'}</h2><p>{current?.artist || 'Pick a track to get started'}</p></div>{current && <button className={`icon-btn ${liked.some(x => x.id === current.id) ? 'is-liked' : ''}`} onClick={() => toggleLike(current)} aria-label="Toggle favorite"><Heart size={22} fill={liked.some(x => x.id === current.id) ? 'currentColor' : 'none'}/></button>}</div>
+          <div className="mobile-now-details"><div><span className="section-kicker">AFTERGLOW · LJ STUDIO</span><h2>{current?.title || 'Nothing playing'}</h2><p>{current?.artist || 'Choose a track from your library'}</p></div>{current && <button className={`icon-btn ${liked.some(x => x.id === current.id) ? 'is-liked' : ''}`} onClick={() => toggleLike(current)} aria-label="Toggle favorite"><Heart size={22} fill={liked.some(x => x.id === current.id) ? 'currentColor' : 'none'}/></button>}</div>
            <div className="mobile-now-timeline"><input aria-label="Seek in full player" type="range" min="0" max={duration || 1} value={Math.min(time, duration || 1)} onChange={event => { engine.current?.seek(Number(event.target.value)); }} style={{ '--progress': `${duration ? time / duration * 100 : 0}%` } as React.CSSProperties}/><div><span>{formatTime(time)}</span><span>{formatTime(duration)}</span></div></div>
-          <div className="mobile-now-controls"><button onClick={() => setShuffle(!shuffle)} className={shuffle ? 'control-on' : ''} aria-label="Shuffle" aria-pressed={shuffle}><Shuffle size={22}/></button><button onClick={previous} aria-label="Previous"><SkipBack size={28} fill="currentColor"/></button><button className="mobile-now-play" onClick={togglePlay} disabled={status === 'loading'} aria-label={playing ? 'Pause' : 'Play'}>{status === 'loading' ? <LoaderCircle size={25} className="spin"/> : playing ? <Pause size={26} fill="currentColor"/> : <Play size={26} fill="currentColor"/>}</button><button onClick={next} aria-label="Next"><SkipForward size={28} fill="currentColor"/></button><button onClick={() => { if (current) { setMobilePlayerOpen(false); setPickerTrack(current); } }} disabled={!current} aria-label="Add current track to playlist"><ListPlus size={22}/></button></div>
+          <div className="ipod-wheel" role="group" aria-label="Player controls">
+            <button className="wheel-menu" onClick={() => setMobilePlayerOpen(false)} aria-label="Close player">MENU</button>
+            <button className="wheel-previous" onClick={previous} aria-label="Previous track"><SkipBack size={24} fill="currentColor"/></button>
+            <button className="wheel-select" onClick={togglePlay} disabled={status === 'loading'} aria-label={playing ? 'Pause' : 'Play'}>{status === 'loading' ? <LoaderCircle size={25} className="spin"/> : playing ? <Pause size={26} fill="currentColor"/> : <Play size={26} fill="currentColor"/>}</button>
+            <button className="wheel-next" onClick={next} aria-label="Next track"><SkipForward size={24} fill="currentColor"/></button>
+            <button className="wheel-bottom" onClick={() => { setMobilePlayerOpen(false); setView('queue'); }} aria-label="Open queue"><ListMusic size={22}/></button>
+          </div>
+          <div className="ipod-actions"><button onClick={() => setShuffle(!shuffle)} className={shuffle ? 'control-on' : ''} aria-label="Shuffle" aria-pressed={shuffle}><Shuffle size={17}/> Shuffle</button><button onClick={() => { if (current) { setMobilePlayerOpen(false); setPickerTrack(current); } }} disabled={!current} aria-label="Add current track to playlist"><ListPlus size={17}/> Add to playlist</button></div>
             <label className="mobile-now-volume"><Volume2 size={18}/><span>Volume</span><input aria-label="Volume in full player" type="range" min="0" max="1" step="0.01" value={volume} onChange={event => setVolume(Number(event.target.value))}/><strong>{Math.round(volume * 100)}%</strong></label>
             {saveProgress && <DownloadProgress progress={saveProgress} className="download-progress-modal"/>}
            {current && !current.id.startsWith('local-') && <button className="mobile-save-track" disabled={saving || downloadedIds.has(current.id)} onClick={() => void saveCurrent()}><ArrowDownToLine size={18}/>{downloadedIds.has(current.id) ? 'Downloaded · available offline' : saving && saveProgress?.id === current.id ? saveProgress.percent !== null ? `Downloading ${saveProgress.percent}%` : saveProgress.phase === 'preparing' ? 'Preparing download…' : 'Saving to your library…' : 'Save this track offline'}</button>}
@@ -972,7 +982,7 @@ function App() {
           {playlistCreating ? <form className="picker-create" onSubmit={event => { event.preventDefault(); createPlaylist(); }}><input autoFocus maxLength={80} placeholder="Playlist name" aria-label="New playlist name" value={newPlaylistName} onChange={event => setNewPlaylistName(event.target.value)}/><button disabled={!newPlaylistName.trim()} type="submit">Create & add</button></form> : <button className="picker-new" onClick={() => setPlaylistCreating(true)}><Plus size={19}/> Make a new playlist</button>}
         </motion.div>
       </motion.div>}</AnimatePresence>
-      {actionTrack && <div className="track-action-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setActionTrack(null); }}><div className="track-action-sheet" role="dialog" aria-modal="true" aria-label={`Actions for ${actionTrack.title}`}><h3>{actionTrack.title}</h3><button onClick={() => { playNext(actionTrack); setActionTrack(null); }}>Play next</button><button onClick={() => { addQueue(actionTrack); setActionTrack(null); }}>Add to queue</button><button onClick={() => { setPickerTrack(actionTrack); setActionTrack(null); }}>Add to playlist</button><button onClick={() => setActionTrack(null)}>Cancel</button></div></div>}
+      {actionTrack && <div className="track-action-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setActionTrack(null); }}><div className="track-action-sheet" role="dialog" aria-modal="true" aria-label={`Actions for ${actionTrack.title}`}><h3>{actionTrack.title}</h3><button onClick={() => { playNext(actionTrack); setActionTrack(null); }}>Play next</button><button onClick={() => { addQueue(actionTrack); setActionTrack(null); }}>Add to queue</button><button onClick={() => { setPickerTrack(actionTrack); setActionTrack(null); }}>Add to playlist</button>{view === 'queue' && <button onClick={() => { setQueue(items => items.filter(item => item.id !== actionTrack.id)); setActionTrack(null); }}>Remove from queue</button>}{view === 'playlists' && activePlaylist && <button onClick={() => { removeFromPlaylist(actionTrack.id); setActionTrack(null); }}>Remove from playlist</button>}{view === 'local' && <button onClick={() => { void removeLocal(actionTrack); setActionTrack(null); }}>Delete local file</button>}<button onClick={() => setActionTrack(null)}>Cancel</button></div></div>}
       <audio ref={audio} preload="metadata"/>
       <audio ref={secondAudio} preload="metadata"/>
       <AnimatePresence>{message && <motion.div className="toast" role="status" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 10 }}><span>{message}</span><button onClick={() => setMessage('')} aria-label="Dismiss notification"><X size={17}/></button></motion.div>}</AnimatePresence>
